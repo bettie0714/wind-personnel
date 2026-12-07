@@ -1,3 +1,5 @@
+<!-- V147：到職日更正預覽及後台特休週期重算；需先安裝 V147 SQL。 -->
+<!-- V146：恢復 W 合約到期日顯示與匯出；續約確認仍限 Z。 -->
 <!-- V145：修正海外人數列貼邊，與列表欄位對齊。 -->
 <!-- V144：海外人員列表與總覽共用四欄版型、字體、年資及人員操作。 -->
 <!-- V143：海外事業部增加年資，沿用總覽到職日期與年資算法。 -->
@@ -6382,7 +6384,7 @@ body.change-manage-mode .change-manage-inline{
  <div class="section">
   <div class="filters" style="grid-template-columns:repeat(3,minmax(0,1fr))">
    <div class="field"><label>處理狀態</label><select id="cRange"><option value="">全部</option><option value="pending100">100 天內待確認</option><option value="nonrenewal">不續約</option></select></div>
-   <div class="field"><label>外籍類型</label><select id="cType"><option value="Z">Z 人員</option></select></div>
+   <div class="field"><label>外籍類型</label><select id="cType"><option value="">全部</option><option value="Z">Z 人員</option><option value="W">W 人員</option></select></div>
    <div class="field search"><label>搜尋</label><input id="cSearch" placeholder="工號／姓名／國籍／組別"></div>
   </div>
  </div>
@@ -8386,12 +8388,13 @@ function contractAddYearsClamped(dateStr,years=3){
 function contractDecisionState(contract){
  let end=String(contract?.contract_end_date||'').slice(0,10);
  let d=contractDays(end);
- let nonrenew=!!contract?.nonrenewal_confirmed_at && String(contract?.nonrenewal_for_end_date||'').slice(0,10)===end;
+ let isZ=/^Z/.test(normalizeNo(contract?.employee_no||''));
+ let nonrenew=isZ&&!!contract?.nonrenewal_confirmed_at && String(contract?.nonrenewal_for_end_date||'').slice(0,10)===end;
  return{
    end,
    days:d,
    nonrenew,
-   pending100:Number.isFinite(d)&&d>=0&&d<=100&&!nonrenew,
+   pending100:isZ&&Number.isFinite(d)&&d>=0&&d<=100&&!nonrenew,
    leaving30:nonrenew&&Number.isFinite(d)&&d>=0&&d<=30,
    expired:Number.isFinite(d)&&d<0
  };
@@ -8402,7 +8405,7 @@ function contractRowsFiltered(){
  let range=$('cRange')?.value||'';
  let typ=$('cType')?.value||'';
  let all=employees
-   .filter(e=>isActiveAsOf(e)&&/^Z/.test(normalizeNo(e.employee_no))&&cmap.has(normalizeNo(e.employee_no)))
+   .filter(e=>isActiveAsOf(e)&&/^[WZ]/.test(normalizeNo(e.employee_no))&&cmap.has(normalizeNo(e.employee_no)))
    .map(e=>({...e,...cmap.get(normalizeNo(e.employee_no)),employee_no:normalizeNo(e.employee_no)}));
 
  let rows=all.filter(e=>{
@@ -8417,6 +8420,7 @@ function contractRowsFiltered(){
  return{all,rows};
 }
 function contractStateHtml(e){
+ if(/^W/.test(e.employee_no))return `<span class="contract-state future">僅記錄到期日</span>`;
  let s=contractDecisionState(e);
  if(s.leaving30)return `<span class="contract-state leaving">不續約</span>${e.nonrenewal_note?`<div class="contract-note">${esc(e.nonrenewal_note)}</div>`:''}`;
  if(s.nonrenew)return `<span class="contract-state nonrenew">不續約</span>${e.nonrenewal_note?`<div class="contract-note">${esc(e.nonrenewal_note)}</div>`:''}`;
@@ -8446,7 +8450,7 @@ function renderContracts(){
    let txt=s.expired?`已過 ${Math.abs(s.days)} 天`:s.days===0?'今天到期':`${s.days} 天`;
    let cls=s.expired?'red':s.days<=30?'orange':'green';
    let actions='';
-   if(isAdmin()){
+   if(isAdmin()&&/^Z/.test(e.employee_no)){
      if(s.nonrenew){
        actions=`<div class="contract-actions"><button type="button" class="btn success" onclick="event.stopPropagation();renewContractThreeYears('${esc(e.employee_no)}')">改為續約 3 年</button><button type="button" class="btn" onclick="event.stopPropagation();clearContractNonrenewal('${esc(e.employee_no)}')">取消不續約</button></div>`;
      }else if(s.pending100){
@@ -8569,7 +8573,7 @@ async function exportContractExcel(){
  rows.forEach((e,i)=>{
    let s=contractDecisionState(e);
    let remain=s.expired?`已過 ${Math.abs(s.days)} 天`:s.days===0?'今天到期':`${s.days} 天`;
-   let status=s.nonrenew?'不續約':s.pending100?'100 天內待確認':s.expired?'日期已過・請檢查':'尚未進入確認期';
+   let status=/^W/.test(e.employee_no)?'僅記錄到期日':s.nonrenew?'不續約':s.pending100?'100 天內待確認':s.expired?'日期已過・請檢查':'尚未進入確認期';
    ws.addRow([i+1,e.employee_no,e.name,e.nationality||'',e.employee_no[0],personGroup(e)||'-',effectiveShift(e)||'-',e.contract_end_date||'-',remain,status]);
  });
 
@@ -9191,6 +9195,16 @@ $('personSave').onclick=async()=>{
  if(tempStatus==='返鄉'&&!/^[WZ]/.test(no))return alert('「返鄉」只適用 W／Z 外籍人員。');
  if(tempStatus&&tempStart&&expectedReturn&&expectedReturn<=tempStart)return alert('預計返廠上班日必須晚於開始日。');
 
+ let hireCorrection=!!(old && (old.hire_date||null)!==(draft.hire_date||null));
+ if(hireCorrection){
+   if(oldNo!==no)return alert('請先單獨更正到職日，再修改工號。');
+   const {data:plan,error:previewError}=await db.rpc('preview_hire_date_v147',{p_employee_no:oldNo,p_hire:draft.hire_date});
+   if(previewError)return alert('到職日更正預覽失敗：'+previewError.message);
+   if(plan.issues.length)return alert('無法更正：\n'+plan.issues.join('\n'));
+   const rows=plan.items.map(x=>`${x.date}（${x.days} 天）：${x.old_start}～${x.old_end} → ${x.new_start}～${x.new_end}`);
+   const totals=plan.totals.map(x=>`${x.period_start}：已用 ${x.used} / ${x.quota} 天`);
+   if(!confirm(`到職日更正：${old.hire_date||'—'} → ${draft.hire_date||'—'}\n本期法定天數：${plan.old_period?.days??0} → ${plan.new_period?.days??0}\n${rows.join('\n')}\n${totals.join('\n')}\n原特休紀錄保留。確定儲存？`))return;
+ }
  let diffs=personDiffs(old,draft);
  if(old && oldNo!==no){
    let exists=employees.some(x=>x.employee_no===no && x.employee_no!==oldNo);

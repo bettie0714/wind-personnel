@@ -1,4 +1,4 @@
-<!-- V150.1：先執行 Wind_V150.sql。保留登入完整載入、分頁核對、月份鎖定和匯入保護。 -->
+<!-- V150.2：月報版面與名冊比對。沿用 V150.1 資料庫，已更新者不需重跑 SQL。保留登入完整載入、分頁核對、月份鎖定和匯入保護。 -->
 <!-- V147：到職日更正預覽及後台特休週期重算；需先安裝 V147 SQL。 -->
 <!-- V146：恢復 W 合約到期日顯示與匯出；續約確認仍限 Z。 -->
 <!-- V145：修正海外人數列貼邊，與列表欄位對齊。 -->
@@ -74,10 +74,6 @@
 .replace-warning{padding:10px 12px;border-radius:10px;background:#fff7ed;color:#9a3412;font-size:13px;margin-bottom:12px}
 @media(max-width:720px){.import-mode-box{grid-template-columns:1fr}}
 
-.month-toolbar{display:grid;grid-template-columns:minmax(150px,1fr) 34px minmax(150px,1fr) minmax(170px,1fr) auto;gap:10px;align-items:end;margin:6px 0 14px}
-.month-arrow{font-size:22px;color:#94a3b8;text-align:center;padding-bottom:9px}
-.month-actions{display:flex;gap:8px;align-items:center;padding-bottom:1px;flex-wrap:wrap}
-.month-status{margin:4px 0 14px}
 .snapshot-notice{border:1px solid #fed7aa;background:#fff7ed;color:#9a3412;border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:13px;line-height:1.6}
 .month-detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
 .month-panel{border:1px solid var(--line);border-radius:14px;padding:15px;background:#fff}
@@ -93,8 +89,7 @@
 .diff-label{width:58px;font-weight:700;color:#475569}
 .emp-chip{display:inline-block;background:#f8fafc;border:1px solid #e2e8f0;border-radius:999px;padding:3px 7px;color:#334155;font-weight:700}
 .group-diff-list{max-height:440px;overflow:auto;padding-right:4px}
-@media(max-width:1050px){.month-toolbar{grid-template-columns:1fr 34px 1fr}.month-actions{grid-column:1/-1}.month-toolbar>.field.admin-only{grid-column:1/2}.month-detail-grid{grid-template-columns:1fr}}
-@media(max-width:650px){.month-toolbar{grid-template-columns:1fr}.month-arrow{display:none}.month-toolbar>.field.admin-only{grid-column:auto}}
+@media(max-width:1050px){.month-detail-grid{grid-template-columns:1fr}}
 
 
 .group-checks{display:flex;gap:8px;flex-wrap:wrap;padding:8px 0 4px}
@@ -5876,13 +5871,6 @@ body.change-manage-mode .change-manage-inline{
 
 /* V147 mobile overflow and compact alignment */
 @media screen and (max-width:900px){
- #appView .month-toolbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:8px!important;max-width:100%;align-items:end}
- #appView .month-arrow{display:none!important}
- #appView .month-toolbar>.field{min-width:0;width:100%;max-width:100%}
- #appView .month-toolbar>.field.admin-only{grid-column:1/-1!important}
- #appView .month-toolbar input[type=month],#appView .month-toolbar select{display:block;width:100%!important;min-width:0!important;max-width:100%!important;padding-inline:8px;box-sizing:border-box}
- #appView .month-actions{grid-column:1/-1!important;display:flex;flex-wrap:nowrap;gap:6px;min-width:0}
- #appView .month-actions .btn{flex:1 1 0;min-width:0;white-space:nowrap!important;font-size:clamp(11px,3.2vw,14px);padding-inline:4px}
  #appView .month-detail-grid{grid-template-columns:minmax(0,1fr)!important}
  #appView .month-panel,#appView .month-panel>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
  #appView #monthCompareKpis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px}
@@ -5911,13 +5899,9 @@ body.change-manage-mode .change-manage-inline{
 
 /* V147: constrain native Safari month/date controls to their grid tracks */
 @media screen and (max-width:900px){
- #appView .month-toolbar{width:100%;min-width:0;box-sizing:border-box;grid-template-columns:repeat(2,minmax(0,1fr))!important}
- #appView .month-toolbar>.field{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%;overflow:hidden}
- #appView .month-toolbar>.field.hidden{display:none!important}
  #appView #snapshotMonth,#appView input[type=date],#appView input[type=month],.modal input[type=date],.modal input[type=month]{-webkit-appearance:none;appearance:none;display:block;box-sizing:border-box!important;width:100%!important;min-width:0!important;max-width:100%!important;margin:0!important;padding:9px 8px!important;overflow:hidden;text-align:center}
  #appView input::-webkit-date-and-time-value,.modal input::-webkit-date-and-time-value{min-width:0;width:100%;max-width:100%;margin:0;text-align:center}
  #appView input::-webkit-datetime-edit,.modal input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
- #appView .month-actions{width:100%;max-width:100%;padding:0;box-sizing:border-box}
 }
 
 
@@ -5928,11 +5912,8 @@ input::-webkit-date-and-time-value{min-width:0;max-width:100%;margin:0}
 input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
 }
 @media screen and (max-width:1100px){
-#appView .content,#appView .page,#appView .section,#appView .field,#appView .month-toolbar>*{min-width:0;max-width:100%;box-sizing:border-box}
-#appView .month-toolbar>.field{min-width:0!important;max-width:100%!important;grid-template-columns:minmax(0,1fr)}
-#appView .month-toolbar input[type=month]{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+#appView .content,#appView .page,#appView .section,#appView .field{min-width:0;max-width:100%;box-sizing:border-box}
 #appView .tablewrap{min-width:0;max-width:100%;overflow-x:auto}
-#appView .month-actions>*{min-width:0;max-width:100%}
 #appView .people-search-row>* ,#appView .formgrid>*{min-width:0;max-width:100%}
 #appView .field select,#appView .field input:not([type=checkbox]):not([type=radio]){min-width:0;max-width:100%;box-sizing:border-box}
 }
@@ -5952,7 +5933,33 @@ input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
 <style>
 #importDiff details{max-height:220px;overflow:auto;line-height:1.8;overflow-wrap:anywhere}
 #importDiff summary{cursor:pointer;font-weight:700}
-#monthAudit:not(:empty){color:#92400e;padding:8px 0}
+#monthTools{container-type:inline-size;margin-bottom:16px}
+#monthTools h2{font-size:19px;margin:0 0 14px}
+.report-line,.report-pair,.report-buttons{display:grid;gap:10px;align-items:end;grid-template-columns:repeat(2,minmax(0,1fr))}
+.report-line{grid-template-columns:minmax(0,1fr) minmax(310px,1fr);gap:16px}
+.report-line+.report-line{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+#monthTools .field{min-width:0;margin:0}
+#monthTools label{font-size:13px;font-weight:600;color:#475569}
+#monthTools :is(select,input[type=month],.btn){width:100%;min-width:0;min-height:44px;margin:0;padding:8px;border-radius:9px;box-sizing:border-box}
+#monthTools .btn{font-size:14px;line-height:1.3;padding-inline:5px}
+#monthTools .report-buttons{gap:8px;grid-auto-columns:minmax(0,1fr);grid-template-columns:none;grid-auto-flow:column}
+#snapshotStatus:not(:empty){margin-top:10px;line-height:1.6}
+#monthAudit:not(:empty){margin-top:14px;font-size:13px;color:#334155}
+#monthAudit details{background:#f5f8fc;border-radius:10px;padding:10px 14px;line-height:1.65}
+#monthAudit summary{cursor:pointer;font-weight:600}
+#monthAudit summary::marker{color:#64748b}
+#monthAudit .unmatched{color:#92400e}
+#monthAudit .audit-group{border-top:1px solid #dbe4ee;padding-top:7px;margin-top:7px;overflow-wrap:anywhere}
+#monthAudit .audit-group b{margin-right:10px}
+@container (max-width:660px){
+ .report-line{grid-template-columns:minmax(0,1fr);gap:9px}
+ #monthTools .report-buttons{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+ #monthTools #monthLock{grid-column:1/-1}
+ #monthTools :is(input,select){font-size:16px}
+}
+@container (max-width:265px){
+ #monthTools :is(.report-pair,.report-buttons){grid-template-columns:minmax(0,1fr)}
+}
 #monthLock[hidden]{display:none!important}
 @media(max-width:700px){
 .modalback .modalfoot{position:sticky;bottom:0;z-index:4;background:white;padding-bottom:max(10px,env(safe-area-inset-bottom));flex-wrap:wrap}
@@ -6391,30 +6398,31 @@ input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
 
 <section id="changes" class="page">
  <div class="section">
-  <div class="sectionhead">
-   <div><h2>人員月報</h2><div class="mini">匯出只包含所選月份的人數、增減與人員變動；完整歷史紀錄保留在後台可隨時查詢。</div></div>
-   <div style="display:flex;gap:8px;flex-wrap:wrap">
-    <button id="exportMonthBtn" class="btn success">匯出月份 Excel</button>
-    <button id="exportMonthPdfBtn" class="btn">匯出圖表 PDF</button>
+  <div id="monthTools">
+   <h2>人員月報</h2>
+   <div id="snapshotSetupNotice" class="snapshot-notice hidden"></div>
+   <div class="report-line">
+    <div class="report-pair">
+     <div class="field"><label for="compareFrom">比較月份</label><select id="compareFrom"><option value="">尚無資料</option></select></div>
+     <div class="field"><label for="compareTo">報表月份</label><select id="compareTo"><option value="">尚無資料</option></select></div>
+    </div>
+    <div class="report-buttons">
+     <button id="exportMonthBtn" class="btn success">匯出 Excel</button>
+     <button id="exportMonthPdfBtn" class="btn">匯出 PDF</button>
+    </div>
    </div>
-  </div>
-
-  <div id="snapshotSetupNotice" class="snapshot-notice hidden"></div>
-
-  <div class="month-toolbar">
-   <div class="field"><label>比較月份</label><select id="compareFrom"><option value="">尚無資料</option></select></div>
-   <div class="month-arrow">→</div>
-   <div class="field"><label>月份紀錄</label><select id="compareTo"><option value="">尚無資料</option></select></div>
-   <div class="field admin-only"><label>建立月份紀錄</label><input id="snapshotMonth" type="month"></div>
-   <div class="month-actions admin-only">
-    <button id="saveSnapshotBtn" class="btn primary">儲存目前名單</button>
-    <button id="monthLock" class="btn" hidden>鎖定月份</button>
-    <button id="importSnapshotBtn" class="btn">匯入舊月份 Excel</button>
-    <input id="snapshotExcelFile" class="hidden" type="file" accept=".xlsx,.xls,.csv">
+   <div class="report-line admin-only">
+    <div class="field"><label for="snapshotMonth">名單儲存／匯入月份</label><input id="snapshotMonth" type="month"></div>
+    <div class="report-buttons">
+     <button id="saveSnapshotBtn" class="btn primary">儲存目前名單</button>
+     <button id="importSnapshotBtn" class="btn" title="匯入舊月份 Excel">匯入舊名單</button>
+     <button id="monthLock" class="btn" hidden>鎖定月份</button>
+     <input id="snapshotExcelFile" class="hidden" type="file" accept=".xlsx,.xls,.csv">
+    </div>
    </div>
+   <div id="snapshotStatus" class="mini" role="status"></div>
+   <div id="monthAudit" role="status"></div>
   </div>
-  <div id="monthAudit" class="mini" role="status"></div>
-  <div id="snapshotStatus" class="mini month-status"></div>
 
   <div id="monthCompareKpis" class="grid4"></div>
 
@@ -8176,7 +8184,7 @@ function monthComparisonRows(fm,tm){
  let rawFrom=state?.locked&&fm===previousMonth(tm)?(state.previous_rows??[]):snapshotRows(fm);
  let derived=!rawFrom.length||fm===tm;
  let fr=derived?deriveMonthStartRows(tm,rawTo):mainRows(rawFrom,reportAsOfDate(fm));
- return{fr,tr,derived};
+ return{fr,tr,derived,rawFrom,rawTo};
 }
 function monthRangeText(fm,tm,derived=false){
  return derived?`${monthLabel(tm)} 月初 → ${monthLabel(tm)} 目前`:`${monthLabel(fm)} → ${monthLabel(tm)}`;
@@ -8209,6 +8217,7 @@ function renderMonthSelectors(){
  if(!$('snapshotMonth').value)$('snapshotMonth').value=current;
 }
 function renderMonthComparison(){
+ $('monthAudit').textContent='';
  if(!snapshotReady){
    lockLabel();
    $('snapshotSetupNotice').classList.remove('hidden');
@@ -8226,7 +8235,7 @@ function renderMonthComparison(){
  if($('saveSnapshotBtn'))$('saveSnapshotBtn').disabled=false;
  if($('importSnapshotBtn'))$('importSnapshotBtn').disabled=false;
 
- renderMonthSelectors();lockLabel();$('monthAudit').textContent='';
+ renderMonthSelectors();lockLabel();
  let fm=$('compareFrom').value,tm=$('compareTo').value;
  if(!fm||!tm){
    $('monthCompareKpis').innerHTML='';
@@ -8234,16 +8243,11 @@ function renderMonthComparison(){
    $('monthGroupDetails').innerHTML='';
    return;
  }
- let {fr,tr,derived}=monthComparisonRows(fm,tm);
+ let {fr,tr,derived,rawFrom,rawTo}=monthComparisonRows(fm,tm);
  let totalNet=tr.length-fr.length;
- $('monthAudit').textContent=monthAudit(fm,tm,fr,tr,derived);
- if(derived){
-   let monthLogs=reportMonthChanges(tm);
-   let joins=monthLogs.filter(c=>c.change_type==='新增').length;
-   let resigns=monthLogs.filter(c=>c.change_type==='離職').length;
-   let transfers=monthLogs.filter(c=>c.change_type==='轉調').length;
-   $('snapshotStatus').innerHTML=`${monthLabel(tm)} 目前只有本月月份紀錄，因此月初人數依「人員異動」反推。　本月新增 <b>+${joins}</b>、離職 <b>-${resigns}</b>${transfers?`、轉調 <b>-${transfers}</b>`:''}。`;
- }
+ $('monthAudit').innerHTML=derived
+   ? '<div class="mini">沒有獨立的比較名單，月初人數由本月異動紀錄推算。</div>'
+   : monthAudit(fm,tm,fr,tr,false,rawFrom,rawTo);
  let zf=fr.filter(p=>personType(p)==='Z'),zt=tr.filter(p=>personType(p)==='Z');
  let wf=fr.filter(p=>personType(p)==='W'),wt=tr.filter(p=>personType(p)==='W');
  let lf=fr.filter(p=>personType(p)==='台籍'),lt=tr.filter(p=>personType(p)==='台籍');
@@ -11189,21 +11193,58 @@ function setupTableTopScrollbars(){
 }
 setupTableTopScrollbars();
 
-function monthAudit(fm,tm,fr,tr,derived){
+function monthAudit(fm,tm,fr,tr,derived,rawFrom=fr,rawTo=tr){
  if(derived||fm!==previousMonth(tm))return '';
- const active=new Set(fr.map(p=>normalizeNo(p.employee_no))),end=new Set(tr.map(p=>normalizeNo(p.employee_no)));
- const logs=reportMonthChanges(tm).filter(c=>c.change_date<=reportAsOfDate(tm)).sort((a,b)=>a.change_date.localeCompare(b.change_date)||a.id-b.id);
- let plus=0,minus=0;
- for(const c of logs){
-   const no=normalizeNo(c.employee_no);
-   if(!no)continue;
-   if(['新增','取消轉調','恢復在職','取消離職'].includes(c.change_type)||(no.startsWith('X')&&c.change_type==='返廠')){
-     if(!active.has(no)){active.add(no);plus++}
-   }else if(['轉調','離職','返校'].includes(c.change_type)&&active.delete(no))minus++;
+ const start=reportAsOfDate(fm),end=reportAsOfDate(tm);
+ const index=rows=>new Map(rows.map(p=>[normalizeNo(p.employee_no),p]));
+ const before=index(rawFrom),after=index(rawTo);
+ const from=new Set(fr.map(p=>normalizeNo(p.employee_no))),to=new Set(tr.map(p=>normalizeNo(p.employee_no)));
+ const events=new Map(),groups=new Map();
+ const inPeriod=date=>date&&date>start&&date<=end;
+ for(const c of reportMonthChanges(tm)){
+   const no=normalizeNo(c.employee_no),t=c.change_type;
+   if(!no||!inPeriod(c.change_date))continue;
+   const added=['新增','恢復在職','取消離職','取消轉調'].includes(t)||(no.startsWith('X')&&t==='返廠');
+   if(!added&&!['離職','轉調','返校'].includes(t))continue;
+   const last=events.get(no);
+   if(!last||c.change_date>last.change_date||(c.change_date===last.change_date&&Number(c.id)>Number(last.id)))
+     events.set(no,{...c,added});
  }
- const delta=[...new Set([...active,...end])].filter(no=>active.has(no)!==end.has(no));
- if(!delta.length&&fr.length+plus-minus===tr.length)return '';
- return '異動待核對：上月 '+fr.length+' ＋ '+plus+' － '+minus+'，本月名單 '+tr.length+' 人。'+delta.slice(0,12).join('、')+(delta.length>12?' 等 '+delta.length+' 人':'');
+ let plus=0,minus=0,unknown=0;
+ for(const no of new Set([...from,...to,...events.keys()])){
+   const a=before.get(no),b=after.get(no),event=events.get(no),added=to.has(no);
+   const same=from.has(no)===added;
+   if(same&&(!event||event.added===added))continue;
+   if(same&&!added&&b&&(isOverseas(b)||isSchoolAway(b,end)||!isActiveAsOf(b,end)))continue;
+   if(same&&added&&event.change_type==='返校'&&b?.temporary_status==='返校'&&b.temporary_start_date>end)continue;
+   let reason='';
+   if(!same){
+     if(added)plus++;else minus++;
+     if(!added&&b){
+       if(inPeriod(b.resigned_at))reason='離職';
+       else if(inPeriod(b.transferred_at))reason='轉調';
+       else if(isOverseas(b))reason='轉至海外事業部';
+       else if(isSchoolAway(b,end))reason='返校';
+     }else if(added&&b){
+       if(inPeriod(b.hire_date))reason='到職';
+       else if(a&&isOverseas(a))reason='由海外事業部轉入';
+       else if(a&&isSchoolAway(a,start))reason='返校後返廠';
+     }
+     if(!reason&&event?.added===added)reason=event.change_type;
+   }
+   const unresolved=!reason;
+   if(unresolved)unknown++;
+   const label=same?'紀錄為「'+event.change_type+'」，'+(added?'仍在名單':'未列入名單'):(added?'增加 · ':'減少 · ')+(reason||'未找到對應紀錄');
+   if(!groups.has(label))groups.set(label,{unresolved,ids:[]});
+   groups.get(label).ids.push(no);
+ }
+ if(!groups.size)return '';
+ const net=to.size-from.size;
+ const summary='本月'+(net?'淨'+(net>0?'增':'減')+' '+Math.abs(net)+' 人':'人數持平');
+ const hint=unknown?'<span class="unmatched"> · '+unknown+' 人缺少紀錄或與名單不符</span>':' · 查看增減原因';
+ const rows=[...groups].sort((a,b)=>Number(b[1].unresolved)-Number(a[1].unresolved)).map(([label,g])=>
+   '<div class="audit-group'+(g.unresolved?' unmatched':'')+'"><b>'+esc(label)+' '+g.ids.length+' 人</b>'+esc(g.ids.sort().join('、'))+'</div>').join('');
+ return '<details><summary>'+summary+hint+'</summary><div>上月 '+from.size+' 人 ＋ 增加 '+plus+' 人 － 減少 '+minus+' 人 ＝ 本月 '+to.size+' 人</div>'+rows+'</details>';
 }
 let personInitial='',changeInitial='';
 function personSignature(){return JSON.stringify([personDraft(),$('mActualReturn').value,$('mLogChange').checked])}

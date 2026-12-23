@@ -1,4 +1,4 @@
-<!-- V150.2：月報版面與名冊比對。沿用 V150.1 資料庫，已更新者不需重跑 SQL。保留登入完整載入、分頁核對、月份鎖定和匯入保護。 -->
+<!-- V150.3：依生效日核對月底在職名冊。沿用 V150.1 資料庫，已更新者不需重跑 SQL。保留登入完整載入、分頁核對、月份鎖定和匯入保護。 -->
 <!-- V147：到職日更正預覽及後台特休週期重算；需先安裝 V147 SQL。 -->
 <!-- V146：恢復 W 合約到期日顯示與匯出；續約確認仍限 Z。 -->
 <!-- V145：修正海外人數列貼邊，與列表欄位對齊。 -->
@@ -8134,11 +8134,11 @@ function employeeForChange(c){
    transferred_to:null
  };
 }
-function deriveMonthStartRows(month,endRows){
+function deriveMonthStartRows(month,endRows,events=reportMonthChanges(month)){
  // 從月底/目前名單往回反推月初。
  // Excel 批次匯入不是實際人員異動，因此完全排除。
  let map=new Map(mainRows(endRows,reportAsOfDate(month)).map(p=>[p.employee_no,{...p,status:'在職'}]));
- let logs=reportMonthChanges(month).filter(c=>c.change_date<=reportAsOfDate(month)).sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0));
+ let logs=events.filter(c=>c.change_date<=reportAsOfDate(month)).sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0));
 
  logs.forEach(c=>{
    let no=c.employee_no;
@@ -8177,14 +8177,64 @@ function deriveMonthStartRows(month,endRows){
  });
  return [...map.values()];
 }
+// 舊快照沒有離職日。只在報表計算時補上生效日，不改動原始快照或主檔。
+function employmentHistory(month){
+ const monthly=[];
+ const records=new Map(),cancelled=new Map();
+ function add(no,date,leaving,id=0){
+   no=normalizeNo(no);date=String(date||'').slice(0,10);
+   if(!no||!/^\d{4}-\d{2}-\d{2}$/.test(date))return;
+   if(!records.has(no))records.set(no,[]);
+   records.get(no).push({date,leaving,id:Number(id)||0});
+ }
+ for(const c of changes){
+   if(c.change_date?.slice(0,7)===month&&isReportChange(c))monthly.push(c);
+   const t=c.change_type,no=normalizeNo(c.employee_no);
+   if(t==='取消離職'){
+     const planned=String(c.detail||'').match(/原訂\s*(\d{4}-\d{2}-\d{2})/u)?.[1];
+     if(planned&&planned>c.change_date){
+       const key=no+'/'+planned;
+       cancelled.set(key,Math.max(cancelled.get(key)||0,Number(c.id)||0));
+       continue;
+     }
+   }
+   if(['離職','取消離職','恢復在職','新增','重新到職','復聘'].includes(t))
+     add(no,c.change_date,t==='離職',c.id);
+ }
+ for(const p of employees){
+   if(p.resigned_at)add(p.employee_no,p.resigned_at,true);
+   if(p.hire_date)add(p.employee_no,p.hire_date,false);
+ }
+ const state=monthState.get(month);
+ if(state?.locked&&!state.logs)state.logs=monthly.map(c=>({...c}));
+ const logs=state?.locked?state.logs.filter(isReportChange):monthly;
+ const effective=logs.filter(c=>c.change_type!=='離職'||(Number(c.id)||0)>(cancelled.get(normalizeNo(c.employee_no)+'/'+c.change_date)??-1));
+ return {records,cancelled,logs,effective};
+}
+function historicalRoster(rows,month,history){
+ const cutoff=reportAsOfDate(month);
+ return rows.map(p=>{
+   const no=normalizeNo(p.employee_no);
+   let latest=null;
+   for(const event of history.records.get(no)||[]){
+     if(event.date>cutoff||event.date<p.hire_date)continue;
+     if(event.leaving&&event.id<=(history.cancelled.get(no+'/'+event.date)??-1))continue;
+     if(!latest||event.date>latest.date||(event.date===latest.date&&event.id>latest.id))latest=event;
+   }
+   return latest?.leaving?{...p,resigned_at:latest.date}:p;
+ });
+}
 function monthComparisonRows(fm,tm){
- let rawTo=rowsForMonthEnd(tm);
- let tr=mainRows(rawTo,reportAsOfDate(tm));
  const state=monthState.get(tm);
- let rawFrom=state?.locked&&fm===previousMonth(tm)?(state.previous_rows??[]):snapshotRows(fm);
- let derived=!rawFrom.length||fm===tm;
- let fr=derived?deriveMonthStartRows(tm,rawTo):mainRows(rawFrom,reportAsOfDate(fm));
- return{fr,tr,derived,rawFrom,rawTo};
+ const prior=state?.locked&&fm===previousMonth(tm)?(state.previous_rows??[]):snapshotRows(fm);
+ const derived=!prior.length||fm===tm;
+ const history=employmentHistory(tm);
+ const rows=rowsForMonthEnd(tm);
+ const rawTo=tm===monthKey()?rows:historicalRoster(rows,tm,history);
+ const rawFrom=derived?prior:historicalRoster(prior,fm,history);
+ const tr=mainRows(rawTo,reportAsOfDate(tm));
+ const fr=derived?deriveMonthStartRows(tm,rawTo,history.effective):mainRows(rawFrom,reportAsOfDate(fm));
+ return{fr,tr,derived,rawFrom,rawTo,logs:history.logs,effective:history.effective};
 }
 function monthRangeText(fm,tm,derived=false){
  return derived?`${monthLabel(tm)} 月初 → ${monthLabel(tm)} 目前`:`${monthLabel(fm)} → ${monthLabel(tm)}`;
@@ -8243,11 +8293,11 @@ function renderMonthComparison(){
    $('monthGroupDetails').innerHTML='';
    return;
  }
- let {fr,tr,derived,rawFrom,rawTo}=monthComparisonRows(fm,tm);
+ let {fr,tr,derived,rawFrom,rawTo,effective}=monthComparisonRows(fm,tm);
  let totalNet=tr.length-fr.length;
  $('monthAudit').innerHTML=derived
    ? '<div class="mini">沒有獨立的比較名單，月初人數由本月異動紀錄推算。</div>'
-   : monthAudit(fm,tm,fr,tr,false,rawFrom,rawTo);
+   : monthAudit(fm,tm,fr,tr,false,rawFrom,rawTo,effective);
  let zf=fr.filter(p=>personType(p)==='Z'),zt=tr.filter(p=>personType(p)==='Z');
  let wf=fr.filter(p=>personType(p)==='W'),wt=tr.filter(p=>personType(p)==='W');
  let lf=fr.filter(p=>personType(p)==='台籍'),lt=tr.filter(p=>personType(p)==='台籍');
@@ -10028,8 +10078,7 @@ function buildExcelChangeLogSheet(workbook,data){
 }
 
 function collectMonthExportData(tm,fm){
- let toRows=rowsForMonthEnd(tm);
- let {fr,derived,tr:mainTo}=monthComparisonRows(fm,tm);
+ let {fr,derived,tr:mainTo,rawTo:toRows,logs}=monthComparisonRows(fm,tm);
  let fromRows=fr;
  let asOf=reportAsOfDate(tm);
 
@@ -10075,7 +10124,7 @@ function collectMonthExportData(tm,fm){
    tm,fm,toRows,fromRows,activeTo,mainTo,onsiteTo,tempCounts,supportDetails,homeleaveDetails,studentAll,foreign,local,overseas,groupCounts,shiftCounts,typeRows,
    fromDerived:derived,
    rangeText:monthRangeText(fm,tm,derived),
-   monthChanges:reportMonthChanges(tm),
+   monthChanges:logs,
    asOf
  };
 }
@@ -11193,7 +11242,7 @@ function setupTableTopScrollbars(){
 }
 setupTableTopScrollbars();
 
-function monthAudit(fm,tm,fr,tr,derived,rawFrom=fr,rawTo=tr){
+function monthAudit(fm,tm,fr,tr,derived,rawFrom=fr,rawTo=tr,logs=reportMonthChanges(tm)){
  if(derived||fm!==previousMonth(tm))return '';
  const start=reportAsOfDate(fm),end=reportAsOfDate(tm);
  const index=rows=>new Map(rows.map(p=>[normalizeNo(p.employee_no),p]));
@@ -11201,7 +11250,7 @@ function monthAudit(fm,tm,fr,tr,derived,rawFrom=fr,rawTo=tr){
  const from=new Set(fr.map(p=>normalizeNo(p.employee_no))),to=new Set(tr.map(p=>normalizeNo(p.employee_no)));
  const events=new Map(),groups=new Map();
  const inPeriod=date=>date&&date>start&&date<=end;
- for(const c of reportMonthChanges(tm)){
+ for(const c of logs){
    const no=normalizeNo(c.employee_no),t=c.change_type;
    if(!no||!inPeriod(c.change_date))continue;
    const added=['新增','恢復在職','取消離職','取消轉調'].includes(t)||(no.startsWith('X')&&t==='返廠');

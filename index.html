@@ -1,3 +1,4 @@
+<!-- V150.1：先執行 Wind_V150.sql。保留登入完整載入、分頁核對、月份鎖定和匯入保護。 -->
 <!-- V147：到職日更正預覽及後台特休週期重算；需先安裝 V147 SQL。 -->
 <!-- V146：恢復 W 合約到期日顯示與匯出；續約確認仍限 Z。 -->
 <!-- V145：修正海外人數列貼邊，與列表欄位對齊。 -->
@@ -5948,7 +5949,19 @@ input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
  #appView .change-search-meta{padding:0;text-align:left}
 }
 </style>
-</head>
+<style>
+#importDiff details{max-height:220px;overflow:auto;line-height:1.8;overflow-wrap:anywhere}
+#importDiff summary{cursor:pointer;font-weight:700}
+#monthAudit:not(:empty){color:#92400e;padding:8px 0}
+#monthLock[hidden]{display:none!important}
+@media(max-width:700px){
+.modalback .modalfoot{position:sticky;bottom:0;z-index:4;background:white;padding-bottom:max(10px,env(safe-area-inset-bottom));flex-wrap:wrap}
+.modalback .modalfoot button{min-height:44px}
+#personModal .person-modal-v118{max-height:96dvh;display:flex;flex-direction:column}
+#personModal .person-editor-body{min-height:0;overflow:auto}
+#personModal .modalfoot{flex-shrink:0}
+}
+</style></head>
 <body>
 
 <div id="openingView" class="wind-opening">
@@ -6395,10 +6408,12 @@ input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
    <div class="field admin-only"><label>建立月份紀錄</label><input id="snapshotMonth" type="month"></div>
    <div class="month-actions admin-only">
     <button id="saveSnapshotBtn" class="btn primary">儲存目前名單</button>
+    <button id="monthLock" class="btn" hidden>鎖定月份</button>
     <button id="importSnapshotBtn" class="btn">匯入舊月份 Excel</button>
     <input id="snapshotExcelFile" class="hidden" type="file" accept=".xlsx,.xls,.csv">
    </div>
   </div>
+  <div id="monthAudit" class="mini" role="status"></div>
   <div id="snapshotStatus" class="mini month-status"></div>
 
   <div id="monthCompareKpis" class="grid4"></div>
@@ -6489,14 +6504,15 @@ input::-webkit-datetime-edit{min-width:0;max-width:100%;padding:0}
 </section>
 
 <section id="admin" class="page admin-only">
- <div class="section"><div class="sectionhead"><div><h2>Excel 人員資料匯入</h2><div class="mini">第一次正式上線可用「取代目前資料」清掉測試資料；之後日常更新使用「合併更新」。</div></div></div>
+ <div class="section"><div class="sectionhead"><div><h2>Excel 人員資料匯入</h2><div class="mini">匯入只新增或更新人員，未列入 Excel 的人員會保留。</div></div></div>
   <div class="import-mode-box">
    <label class="import-mode"><input type="radio" name="importMode" value="merge" checked><span><b>合併更新</b><small>相同工號更新、新工號新增；不刪除其他人員。</small></span></label>
-   <label class="import-mode danger-mode"><input type="radio" name="importMode" value="replace"><span><b>取代目前資料</b><small>把測試資料換成正式名單；Excel 沒有的人員會從目前名單移除。</small></span></label>
+   <label class="import-mode danger-mode"><input type="radio" name="importMode" value="replace"><span><b>比對完整名單</b><small>另外列出 Excel 未包含的現有人員，供核對。</small></span></label>
   </div>
-  <div id="replaceWarning" class="replace-warning hidden">⚠ 請確認這份 Excel 是完整正式名單，包含你要保留的海外事業部人員。</div>
+  <div id="replaceWarning" class="replace-warning hidden">比對包含海外事業部。未列入的人員不會被刪除。</div>
   <div id="dropZone" class="upload-zone"><b>拖曳 Excel 到這裡，或點擊選擇檔案</b><span class="mini">支援 .xlsx / .xls / .csv；第一列需為欄位名稱</span><input id="excelFile" type="file" accept=".xlsx,.xls,.csv"></div>
   <div id="uploadStatus" class="upload-status">尚未選擇檔案。</div>
+  <div id="importDiff" class="mini"></div>
   <div id="previewWrap" class="preview hidden"><div class="tablewrap"><table><thead id="previewHead"></thead><tbody id="previewBody"></tbody></table></div></div>
   <div style="display:flex;justify-content:flex-end;margin-top:12px"><button id="importBtn" class="btn success hidden">確認匯入資料</button></div>
  </div>
@@ -7034,15 +7050,8 @@ function syncSupervisorGroupState(){
 const LEGACY_OVERSEAS_NAMES=['楊天豪','黃銘彥','溫雁淑','蔡英金','莊翊'];
 function isOverseas(p){
  if(!p)return false;
+ if(p.area==='本部'&&p.snapshot_month)return false;
  return p.area==='海外事業部'||LEGACY_OVERSEAS_NAMES.includes(String(p.name||'').trim());
-}
-function inferArea(no,name,rawArea=''){
- let raw=String(rawArea||'').trim();
- if(raw.includes('海外'))return'海外事業部';
- let existing=employees.find(x=>x.employee_no===normalizeNo(no));
- if(existing&&isOverseas(existing))return'海外事業部';
- if(LEGACY_OVERSEAS_NAMES.includes(String(name||'').trim()))return'海外事業部';
- return'本部';
 }
 function personType(p){
  let no=normalizeNo(p.employee_no);
@@ -7177,9 +7186,28 @@ $('loginBtn').onclick=async()=>{
 };
 $('loginPassword').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('logoutBtn').onclick=()=>db.auth.signOut();
-async function enter(u){user=u;await ensureDbClient();let {data:p,error}=await db.from('profiles').select('role,display_name,email').eq('id',u.id).single();if(error){console.error(error);role='viewer'}else role=p?.role||'viewer';$('openingView').classList.add('hidden');$('appView').classList.remove('hidden');$('roleBadge').textContent=isAdmin()?'管理員':'僅檢視';$('userEmail').textContent=isAdmin()?(u.email||''):'公司檢視者';document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));await loadAll();showPage('dashboard')}
+async function enter(u){
+ user=u;
+ const ticket=loadTicket;
+ await ensureDbClient();
+ const {data:p,error}=await db.from('profiles').select('role').eq('id',u.id).single();
+ if(ticket!==loadTicket||user?.id!==u.id)return;
+ if(error)console.error(error);
+ role=error?'viewer':p?.role||'viewer';
+ await loadAll();
+ if(user?.id!==u.id||!snapshotReady)return;
+ $('roleBadge').textContent=isAdmin()?'管理員':'僅檢視';
+ $('userEmail').textContent=isAdmin()?(u.email||''):'公司檢視者';
+ document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
+ $('openingView').classList.add('hidden');
+ $('appView').classList.remove('hidden');
+ showPage('dashboard');
+}
 function leave(){
- user=null;role='viewer';pendingSession=null;peopleLeaveBalances.clear();
+ editNo=null;personVersion=null;resetLeavePanel();monthEnabled=contractsReady=false;
+ selectedChangeIds.clear();editingChangeId=editingChangeOriginal=null;
+ document.querySelectorAll('.modalback.show').forEach(el=>el.classList.remove('show'));
+ loadTicket++;monthState.clear();clearImport();parseTicket++;user=null;role='viewer';pendingSession=null;peopleLeaveBalances.clear();
  employees=[];changes=[];contracts=[];snapshots=[];snapshotReady=false;snapshotError='';
  $('appView').classList.add('hidden');
  $('viewerPassword').value='';
@@ -7189,40 +7217,135 @@ function leave(){
  $('openingResume').classList.add('hidden');
  showOpening();
 }
+let monthState=new Map(),loadTicket=0,monthEnabled=false,contractsReady=false;
+async function readWind(ids=null,staff=true,logs=true,withContracts=true){
+ const {data,error}=await db.rpc('wind_read_v150',{p_ids:ids,p_staff:staff,p_logs:logs,p_contracts:withContracts});
+ if(error)throw error;
+ const check=(rows,key)=>{
+   if(!Array.isArray(rows))throw Error('資料未完整載入');
+   const seen=new Set();
+   for(const item of rows){
+     const value=key(item);
+     if(!value||seen.has(value))throw Error('資料缺少識別碼或重複：'+value);
+     seen.add(value);
+   }
+ };
+ const no=r=>normalizeNo(r.employee_no);
+ if(staff)check(data.employees,no);
+ if(logs)check(data.changes,r=>r.id);
+ if(withContracts)check(data.contracts,no);
+ if(!ids){
+   check(data.snapshots,r=>no(r)&&r.snapshot_month&&snapshotMonthOf(r)+'/'+no(r));
+   check(data.states,r=>r.month_date);
+ }
+ return data;
+}
+function monthPatch(ids,updated){
+ const m=monthKey(),date=reportAsOfDate(m);
+ const patch={month:monthDate(m),revision:monthState.get(m)?.revision||0};
+ if(!snapshots.some(x=>snapshotMonthOf(x)===m)){
+   patch.versions=Object.fromEntries(employees.map(x=>[x.employee_no,x.updated_at??null]));
+   updated=employees.filter(x=>!ids.has(x.employee_no)).concat(updated);
+ }
+ patch.rows=updated.filter(x=>isActiveAsOf(x,date)).map(x=>snapshotPayload(m,x));
+ return patch;
+}
+function applyMonth(patch,state,ids){
+ if(state?.month_date!==patch.month)throw Error('名冊回傳不完整，請重新整理核對');
+ const m=monthKey(patch.month);
+ snapshots=snapshots.filter(x=>snapshotMonthOf(x)!==m||!ids.has(x.employee_no)).concat(patch.rows);
+ monthState.set(m,state);
+}
+function replacePeople(ids,rows){
+ employees=employees.filter(x=>!ids.has(x.employee_no)).concat(rows.map(normalizeStaff))
+   .sort((a,b)=>a.employee_no.localeCompare(b.employee_no));
+}
+async function saveWind(old,staff,log,contract,original,remove=false){
+ const no=old?.employee_no||staff?.employee_no, dest=staff?.employee_no||no;
+ const ids=new Set([no,dest]);
+ const c=contracts.find(x=>normalizeNo(x.employee_no)===normalizeNo(no));
+ const p={no,exists:!!old,version:old?.updated_at??null,hasContract:!!c,
+   contractVersion:c?.updated_at??null,oldEnd:c?.contract_end_date??null};
+ if(staff)p.staff=staff;
+ if(remove)p.remove=true;
+ if(log)p.log=log;
+ if(original)p.original=original;
+ if(contract!==undefined)p.contract=contract;
+ if(contract===null)p.clearEnd='yes';
+ if(staff||remove)p.patch=monthPatch(ids,remove?[]:[{...old,...staff}]);
+ const ticket=loadTicket;
+ const {data,error}=await db.rpc('wind_save_v150',{p});
+ if(error)throw error;
+ if(ticket!==loadTicket||!data||(staff&&data.employee?.employee_no!==dest)||(log&&!data.log))
+   throw Error('儲存結果需重新整理核對');
+ if(contract&&no===dest&&data.contract?.employee_no!==dest)throw Error('合約回傳工號不符，請重新整理核對');
+ if((remove||no!==dest)&&![data.history,data.contracts,data.changes].every(Array.isArray))throw Error('關聯資料回傳不完整，請重新整理核對');
+ if(p.patch){
+   applyMonth(p.patch,data.state,ids);
+   replacePeople(ids,remove?[]:[data.employee]);
+ }
+ const other=x=>!ids.has(x.employee_no);
+ if(remove||no!==dest){
+   snapshots=snapshots.filter(x=>other(x)||snapshotMonthOf(x)===monthKey(p.patch.month)).concat(data.history);
+   changes=changes.filter(other).concat(data.changes);
+   contracts=contracts.filter(other).concat(data.contracts);
+   peopleLeaveBalances.delete(no);
+ }else{
+   if(data.log)changes=changes.filter(x=>String(x.id)!==String(data.log.id)).concat(data.log);
+   if(contract!==undefined)contracts=contracts.filter(other).concat(data.contract?[data.contract]:[]);
+ }
+ if(log||remove||no!==dest)changes.sort((a,b)=>b.id-a.id);
+}
+async function refreshLeave(numbers){
+ const ids=[...new Set(numbers)],ticket=loadTicket;
+ for(const id of ids)peopleLeaveBalances.delete(id);
+ for(let i=0;i<ids.length;i+=200){
+   const batch=ids.slice(i,i+200);
+   const {data,error}=await db.rpc('annual_leave_batch_snapshot',{p_employee_nos:batch});
+   if(ticket!==loadTicket)return;
+   if(error)throw error;
+   const rows=new Map((data||[]).map(x=>[x.employee_no,x]));
+   for(const id of batch){
+     const x=rows.get(id);
+     if(!x||x.found===false)throw Error(id+' 特休資料未回傳');
+     peopleLeaveBalances.set(id,x);
+   }
+ }
+}
+async function refreshLeaveAfterSave(ids){
+ try{await refreshLeave(ids)}catch(e){alert('人員資料已儲存，特休摘要更新失敗，請重新整理。'+e.message)}
+ renderAll();
+}
+function normalizeStaff(p){
+ return p.resigned_at?.slice(0,10)>todayISO()&&p.status==='離職'?{...p,status:'在職'}:p;
+}
+function refreshView(){
+ const positions=[...document.querySelectorAll('.page.active .tablewrap')].map(el=>[el,el.scrollLeft,el.scrollTop]);
+ const saved=['fGroup','fShift','fJob','mGroup'].map(id=>[$(id),$(id).value]);
+ populateFilters();
+ for(const [el,v] of saved)if([...el.options].some(o=>o.value===v))el.value=v;
+ renderAll();
+ for(const [el,x,y] of positions){el.scrollLeft=x;el.scrollTop=y}
+}
 async function loadAll(){
- let client=await ensureDbClient();
- let [e,c,sm,leaveSummary]=await Promise.all([
-   client.from('employees').select('*').order('employee_no'),
-   client.from('personnel_changes').select('*').order('id',{ascending:false}),
-   client.from('monthly_personnel_snapshots').select('*').order('snapshot_month',{ascending:true}).order('employee_no',{ascending:true}),
-   client.rpc('annual_leave_list_summary')
- ]);
+ const ticket=++loadTicket;
+ await ensureDbClient();
+ if(ticket!==loadTicket)return;
+ let result,leaveSummary;
+ try{
+   [result,leaveSummary]=await Promise.all([readWind(),db.rpc('annual_leave_list_summary')]);
+ }catch(e){
+   if(ticket===loadTicket){leave();alert('載入失敗，請確認已安裝 Wind_V150.sql。'+e.message)}
+   return;
+ }
+ if(ticket!==loadTicket)return;
+ employees=result.employees.map(normalizeStaff);changes=result.changes;contracts=result.contracts;
+ if(leaveSummary.error)alert('特休摘要讀取失敗，請重新整理。'+leaveSummary.error.message);
  peopleLeaveBalances=new Map((leaveSummary.data||[]).map(r=>[r.employee_no,r]));
- if(leaveSummary.error)console.error('讀取特休摘要失敗：',leaveSummary.error);
- if(e.error)alert('讀取人員資料失敗：'+e.error.message);else employees=(e.data||[]).map(p=>{
-   // V120：預定離職日尚未到，仍屬在職。舊資料即使 status 已被寫成「離職」，
-   // 介面與所有統計都先依 resigned_at 生效日判定，避免提前從名單移除。
-   let resign=String(p?.resigned_at||'').slice(0,10);
-   if(resign&&resign>todayISO()&&p?.status==='離職')return {...p,status:'在職'};
-   return p;
- });
- if(c.error)console.error(c.error);else changes=c.data||[];
- if(sm.error){
-   snapshotReady=false;snapshots=[];snapshotError=sm.error.message||'月份紀錄資料表尚未建立';
- }else{
-   snapshotReady=true;snapshots=sm.data||[];snapshotError='';
- }
- contracts=[];
- let fc=await client.from('foreign_contracts').select('*').order('contract_end_date',{ascending:true});
- if(fc.error){
-   console.error('讀取外籍合約失敗：',fc.error);
-   contracts=[];
- }else{
-   contracts=fc.data||[];
- }
+ snapshots=result.snapshots;snapshotReady=monthEnabled=contractsReady=true;snapshotError='';
+ monthState=new Map(result.states.map(r=>[r.month_date.slice(0,7),r]));
  selectedChangeIds=new Set([...selectedChangeIds].filter(id=>changes.some(c=>String(c.id)===String(id))));
  populateFilters();
- renderAll();
  const params=new URLSearchParams(location.search);
  const requested=params.get('returnNo');
  if(requested&&isAdmin()){
@@ -7237,7 +7360,7 @@ async function loadAll(){
    }else alert('這筆返廠事項已處理或日期已變更。');
  }else setTimeout(maybeAutoPromptReturnConfirm,180);
 }
-function showPage(id){if(id!=='changes'&&changeManageMode){changeManageMode=false;selectedChangeIds.clear();document.body.classList.remove('change-manage-mode');}document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));$(id).classList.add('active');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.page===id));let m={dashboard:['人員總覽','快速掌握目前在職人力'],people:['人員名單','搜尋與檢視目前人員'],changes:['人員變動','月份比較、增減明細與異動紀錄'],admin:['管理後台','Excel 匯入與人員維護'],overseas:['海外事業部','獨立檢視與管理'],contracts:['外籍合約續約管理','100 天確認續約；不續約者 30 天前再次提醒']};$('pageTitle').textContent=m[id][0];$('pageSub').textContent=m[id][1];renderAll()}
+function showPage(id,paint=true){if(id!=='changes'&&changeManageMode){changeManageMode=false;selectedChangeIds.clear();document.body.classList.remove('change-manage-mode');}document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));$(id).classList.add('active');document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x.dataset.page===id));let m={dashboard:['人員總覽','快速掌握目前在職人力'],people:['人員名單','搜尋與檢視目前人員'],changes:['人員變動','月份比較、增減明細與異動紀錄'],admin:['管理後台','Excel 匯入與人員維護'],overseas:['海外事業部','獨立檢視與管理'],contracts:['外籍合約續約管理','100 天確認續約；不續約者 30 天前再次提醒']};$('pageTitle').textContent=m[id][0];$('pageSub').textContent=m[id][1];if(paint)renderAll()}
 document.querySelectorAll('.nav button').forEach(b=>b.onclick=()=>{if(b.dataset.page==='admin'&&!isAdmin())return;showPage(b.dataset.page)});
 function populateFilters(){
  let gs=[...new Set([...GROUPS,...employees.map(personGroup).filter(Boolean)])]
@@ -7272,13 +7395,14 @@ $('toggleChangeManageBtn').onclick=()=>setChangeManageMode(!changeManageMode);
 
 window.openChangeEditor=id=>{
  if(!isAdmin())return;
- let c=changes.find(x=>Number(x.id)===Number(id));
+ let c=changes.find(x=>String(x.id)===String(id));
  if(!c)return alert('找不到這筆人員變動紀錄。');
  editingChangeId=c.id;
  editingChangeOriginal={...c};
  $('ceDate').value=c.change_date||todayISO();
  $('ceType').value=[...$('ceType').options].some(o=>o.value===c.change_type)?c.change_type:'其他';
  $('ceNo').value=c.employee_no||'';
+ $('ceNo').readOnly=c.change_type==='離職';
  $('ceName').value=c.employee_name||'';
  $('ceOldGroup').value=c.old_group||'';
  $('ceNewGroup').value=c.new_group||'';
@@ -7288,7 +7412,7 @@ window.openChangeEditor=id=>{
      ? '這筆是離職紀錄。修改日期後儲存，會同步修正人員主檔真正的離職日，不需要再另外恢復或重辦離職。'
      : '這裡用來修正人員變動紀錄；一般紀錄不會直接改動人員主檔。';
  }
- $('changeEditModal').classList.add('show');
+ $('changeEditModal').classList.add('show');changeInitial=changeSignature();
 };
 function closeChangeEditor(){
  editingChangeId=null;
@@ -7299,7 +7423,7 @@ $('changeEditClose').onclick=$('changeEditCancel').onclick=closeChangeEditor;
 
 $('changeEditSave').onclick=async()=>{
  if(!isAdmin()||!editingChangeId)return;
- const original=editingChangeOriginal?{...editingChangeOriginal}:changes.find(x=>Number(x.id)===Number(editingChangeId));
+ const original=editingChangeOriginal?{...editingChangeOriginal}:changes.find(x=>String(x.id)===String(editingChangeId));
  let payload={
    change_date:$('ceDate').value||todayISO(),
    change_type:$('ceType').value||'其他',
@@ -7312,7 +7436,10 @@ $('changeEditSave').onclick=async()=>{
 
  // V119：若是在修正既有「離職」紀錄的日期，必須同步修改 employees.resigned_at。
  // 否則只改歷史紀錄，實際人力仍會照舊日期被扣除。
- const syncResignDate=!!(
+ if(!original)return alert('找不到原紀錄，請重新整理');
+ if((original.change_type==='離職'||payload.change_type==='離職')&&normalizeNo(original.employee_no)!==normalizeNo(payload.employee_no))
+   return alert('離職紀錄不可變更工號，請核對原人員');
+ const editResignation=!!(
    original &&
    String(original.change_type||'')==='離職' &&
    payload.change_type==='離職' &&
@@ -7320,67 +7447,35 @@ $('changeEditSave').onclick=async()=>{
    (original.employee_no||payload.employee_no)
  );
  const targetNo=normalizeNo(original?.employee_no||payload.employee_no||'');
- let oldResignDate='';
- let oldMasterStatus='在職';
- let masterUpdated=false;
-
- if(syncResignDate){
-   let person=employees.find(x=>normalizeNo(x.employee_no)===targetNo);
-   if(!person){
-     alert('找不到這位人員的主檔，暫時無法同步修改離職日期。');
-     return;
-   }
-   oldResignDate=String(person.resigned_at||'').slice(0,10);
-   oldMasterStatus=String(person.status||'在職');
-   let {error:masterError}=await db.from('employees').update({
-     // V120：未到離職日只是「預定離職」，主檔仍保持在職。
-     status:payload.change_date>todayISO()?'在職':'離職',
-     resigned_at:payload.change_date,
-     updated_by:user.id,
-     updated_at:new Date().toISOString()
-   }).eq('employee_no',person.employee_no);
-   if(masterError){
-     alert('離職日期修改失敗：'+masterError.message);
-     return;
-   }
-   masterUpdated=true;
- }
-
- let {error}=await db.from('personnel_changes').update(payload).eq('id',editingChangeId);
- if(error){
-   // 歷史紀錄更新失敗時，盡量把主檔退回原本日期，避免兩邊不一致。
-   if(masterUpdated){
-     try{
-       await db.from('employees').update({
-         resigned_at:oldResignDate||null,
-         status:oldMasterStatus,
-         updated_by:user.id,
-         updated_at:new Date().toISOString()
-       }).eq('employee_no',targetNo);
-     }catch(_rollbackError){}
-   }
-   alert('紀錄儲存失敗：'+error.message);
-   return;
- }
-
- closeChangeEditor();
- await loadAll();
- await syncCurrentMonthSnapshot();
- renderAll();
+ const person=editResignation?employees.find(x=>normalizeNo(x.employee_no)===targetNo):null;
+ if(editResignation&&!person)return alert('找不到要同步的人員。');
+ const syncResignDate=editResignation&&String(person.resigned_at||'').slice(0,10)===original.change_date?.slice(0,10)&&payload.change_date!==original.change_date;
+ if(editResignation&&!syncResignDate&&payload.change_date!==original.change_date&&
+    !confirm('這筆紀錄與主檔目前的離職日不同。只修正歷史紀錄，保留目前任用狀態？'))return;
+ if(person?.hire_date&&payload.change_date<person.hire_date)return alert('離職日不可早於到職日');
+ await saveWind(syncResignDate?person:null,syncResignDate?{status:payload.change_date>todayISO()?'在職':'離職',resigned_at:payload.change_date}:null,payload,undefined,original);
+ closeChangeEditor();refreshView();
  if(syncResignDate){
    alert(`離職日期已同步修正為 ${payload.change_date}。`);
  }
 };
 
+async function deleteChanges(rows){
+ const ticket=loadTicket;
+ const {data,error}=await db.rpc('wind_delete_changes_v150',{p_rows:rows});
+ if(error)throw error;
+ if(ticket!==loadTicket)return;
+ if(data!==rows.length)throw Error('刪除筆數不符，請重新整理');
+ const removed=new Set(rows.map(r=>String(r.id)));
+ for(const id of removed)selectedChangeIds.delete(id);
+ changes=changes.filter(x=>!removed.has(String(x.id)));renderAll();
+}
 window.deleteChangeRecord=async id=>{
  if(!isAdmin())return;
- let c=changes.find(x=>Number(x.id)===Number(id));
+ let c=changes.find(x=>String(x.id)===String(id));
  if(!c)return;
  if(!confirm(`刪除這筆人員變動紀錄？\n${c.change_date}｜${c.employee_no||''}｜${c.employee_name||''}\n\n只會刪除紀錄，不會刪除人員資料。`))return;
- let {error}=await db.from('personnel_changes').delete().eq('id',id);
- if(error){alert('刪除失敗：'+error.message);return}
- selectedChangeIds.delete(String(id));
- await loadAll();
+ await deleteChanges([c]);
 };
 
 $('changeDeleteOne').onclick=async()=>{
@@ -7400,14 +7495,10 @@ $('selectAllChanges').onchange=()=>{
 
 $('deleteSelectedChanges').onclick=async()=>{
  if(!isAdmin())return;
- let ids=[...selectedChangeIds].map(Number).filter(Number.isFinite);
- if(!ids.length)return alert('請先勾選要刪除的紀錄。');
- if(!confirm(`確定刪除選取的 ${ids.length} 筆人員變動紀錄？\n\n只會刪除紀錄，不會刪除人員資料。`))return;
-
- let {error}=await db.from('personnel_changes').delete().in('id',ids);
- if(error){alert('批次刪除失敗：'+error.message);return}
- selectedChangeIds.clear();
- await loadAll();
+ const rows=changes.filter(x=>selectedChangeIds.has(String(x.id)));
+ if(!rows.length)return alert('請先勾選要刪除的紀錄。');
+ if(!confirm(`確定刪除選取的 ${rows.length} 筆人員變動紀錄？\n\n只會刪除紀錄，不會刪除人員資料。`))return;
+ await deleteChanges(rows);
 };
 
 
@@ -7542,13 +7633,11 @@ $('returnDelaySave').onclick=async()=>{
  if(next===oldDue)return alert('新的日期與原預計返廠日相同。');
  $('returnDelaySave').disabled=true;
  try{
-   let {error}=await db.from('employees').update({
+   await saveWind(p,{
      expected_return_date:next,
      updated_by:user.id,
      updated_at:new Date().toISOString()
-   }).eq('employee_no',p.employee_no);
-   if(error)throw error;
-   let {error:changeError}=await db.from('personnel_changes').insert({
+   },{
      employee_no:p.employee_no,
      employee_name:p.name,
      change_type:'返廠延期',
@@ -7558,12 +7647,9 @@ $('returnDelaySave').onclick=async()=>{
      change_date:todayISO(),
      created_by:user.id
    });
-   if(changeError)console.error('返廠延期紀錄寫入失敗：',changeError);
    closeReturnConfirm();
    returnPromptSnoozedUntilReload=false;
-   await loadAll();
-   await syncCurrentMonthSnapshot();
-   renderAll();
+   refreshView();
  }catch(e){
    alert('更新預計返廠日失敗：'+(e?.message||e));
  }finally{
@@ -7590,14 +7676,12 @@ $('returnConfirmedBtn').onclick=async()=>{
      updated_at:new Date().toISOString()
    };
    if(wasLeave)payload.status='在職';
-   let {error}=await db.from('employees').update(payload).eq('employee_no',p.employee_no);
-   if(error)throw error;
    let type=wasLeave&&!oldTemp?'復職':oldTemp==='支援'?'支援結束':'返廠';
    let detailParts=['已確認返廠上班'];
    if(oldTemp)detailParts.push(`原狀態：${oldTemp}`);
    else if(wasLeave)detailParts.push('原狀態：留停');
    if(oldDue)detailParts.push(`原預計返廠：${oldDue}`);
-   let {error:changeError}=await db.from('personnel_changes').insert({
+   await saveWind(p,payload,{
      employee_no:p.employee_no,
      employee_name:p.name,
      change_type:type,
@@ -7607,12 +7691,9 @@ $('returnConfirmedBtn').onclick=async()=>{
      change_date:actual,
      created_by:user.id
    });
-   if(changeError)console.error('返廠確認紀錄寫入失敗：',changeError);
    closeReturnConfirm();
    returnPromptSnoozedUntilReload=false;
-   await loadAll();
-   await syncCurrentMonthSnapshot();
-   renderAll();
+   refreshView();
  }catch(e){
    alert('返廠確認失敗：'+(e?.message||e));
  }finally{
@@ -7628,7 +7709,9 @@ function renderAll(){
    ['海外事業部',renderOverseas],
    ['外籍合約',renderContracts]
  ];
- jobs.forEach(([name,fn])=>{
+ const active=document.querySelector('.page.active')?.id;
+ jobs.forEach(([name,fn],i)=>{
+   if(['dashboard','people','changes','overseas','contracts'][i]!==active)return;
    try{fn()}catch(e){console.error(name+' 顯示失敗',e)}
  });
  try{renderReturnConfirmBanner()}catch(e){console.error('返廠確認顯示失敗',e)}
@@ -7677,7 +7760,7 @@ function renderDash(){
    <button type="button" class="group-overview-card" data-g="${esc(g)}">
      <div class="group-overview-top"><span class="group-name">${esc(g)}</span><span class="group-total">${total}<small> 人</small></span></div>
    </button>`).join('')+'</div>';
- $('groupChart').querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{showPage('people');activeTypeFilter='';syncTypeButtons();$('fGroup').value=b.dataset.g;renderPeople()});
+ $('groupChart').querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{showPage('people',false);activeTypeFilter='';syncTypeButtons();$('fGroup').value=b.dataset.g;renderPeople()});
 
  let shiftOrder=['日','中','夜','未設定'];
  let shiftColorMap={'日':'#2f80ed','中':'#f2992e','夜':'#43b05c','未設定':'#94a3b8'};
@@ -7775,12 +7858,12 @@ function renderDash(){
 }
 
 window.openPresenceFromDashboard=presence=>{
- showPage('people');
+ showPage('people',false);
  setPeoplePresenceFilter(presence);
 };
 
 window.openOnsiteFromDashboard=()=>{
- showPage('people');
+ showPage('people',false);
  resetPeopleAdvancedFilters();
  activeTypeFilter='';
  activePresenceFilter='';
@@ -7790,7 +7873,7 @@ window.openOnsiteFromDashboard=()=>{
 };
 
 window.openShiftFromDashboard=shift=>{
- showPage('people');
+ showPage('people',false);
  resetPeopleAdvancedFilters();
  activeTypeFilter='';
  activePresenceFilter='';
@@ -7801,7 +7884,7 @@ window.openShiftFromDashboard=shift=>{
 };
 
 window.openZNationalityFromDashboard=nat=>{
- showPage('people');
+ showPage('people',false);
  resetPeopleAdvancedFilters();
  activeTypeFilter='Z';
  activePresenceFilter='';
@@ -7812,7 +7895,7 @@ window.openZNationalityFromDashboard=nat=>{
 };
 
 function openTypeList(type){
- showPage('people');
+ showPage('people',false);
  setPeopleTypeFilter(type);
 }
 function syncTypeButtons(){
@@ -7980,7 +8063,7 @@ function mainRows(rows,asOf=todayISO()){return activeRows(rows,asOf).filter(x=>!
 function reportAsOfDate(month){
  if(!month||month===monthKey())return todayISO();
  let [y,m]=month.split('-').map(Number);
- return new Date(y,m,0).toISOString().slice(0,10);
+ return new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);
 }
 function onsiteRows(rows,asOf=todayISO()){
  return mainRows(rows,asOf).filter(p=>!isHomeLeave(p,asOf)&&!isOffsiteSupport(p,asOf));
@@ -8014,23 +8097,17 @@ function peopleDiff(fromRows,toRows){
  };
 }
 
-function meaningfulMonthChanges(month){
- return changes
-   .filter(c=>monthKey(c.change_date)===month)
-   .filter(c=>!['Excel匯入','匯入'].includes(String(c.change_type||'')));
-}
-
-// V104：月報匯出的人員變動紀錄只取「報表月份」本身。
-// 完整歷史仍保留在 personnel_changes 後台，不會因匯出而刪除。
 function reportMonthChanges(month){
- let target=String(month||'').trim();
- if(!/^\d{4}-\d{2}$/.test(target))return [];
- return changes
-   .filter(c=>String(c.change_date||'').slice(0,7)===target)
-   .filter(c=>!['Excel匯入','匯入'].includes(String(c.change_type||'')));
+ if(!/^\d{4}-\d{2}$/.test(month))return [];
+ const state=monthState.get(month);
+ if(state?.locked&&state.logs)return state.logs.filter(isReportChange);
+ const rows=changes.filter(c=>String(c.change_date||'').slice(0,7)===month);
+ if(state?.locked)state.logs=rows.map(c=>({...c}));
+ return rows.filter(isReportChange);
 }
+function isReportChange(c){return !['Excel匯入','匯入'].includes(c.change_type)}
 function employeeForChange(c){
- let p=employees.find(e=>e.employee_no===c.employee_no);
+ let p=monthKey(c.change_date)===monthKey()?employees.find(e=>e.employee_no===c.employee_no):null;
  if(p)return {...p};
  return{
    employee_no:c.employee_no||'',
@@ -8052,8 +8129,8 @@ function employeeForChange(c){
 function deriveMonthStartRows(month,endRows){
  // 從月底/目前名單往回反推月初。
  // Excel 批次匯入不是實際人員異動，因此完全排除。
- let map=new Map(mainRows(endRows).map(p=>[p.employee_no,{...p,status:'在職'}]));
- let logs=[...meaningfulMonthChanges(month)].sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0));
+ let map=new Map(mainRows(endRows,reportAsOfDate(month)).map(p=>[p.employee_no,{...p,status:'在職'}]));
+ let logs=reportMonthChanges(month).filter(c=>c.change_date<=reportAsOfDate(month)).sort((a,b)=>(Number(b.id)||0)-(Number(a.id)||0));
 
  logs.forEach(c=>{
    let no=c.employee_no;
@@ -8094,10 +8171,11 @@ function deriveMonthStartRows(month,endRows){
 }
 function monthComparisonRows(fm,tm){
  let rawTo=rowsForMonthEnd(tm);
- let tr=mainRows(rawTo);
- let rawFrom=snapshotRows(fm);
+ let tr=mainRows(rawTo,reportAsOfDate(tm));
+ const state=monthState.get(tm);
+ let rawFrom=state?.locked&&fm===previousMonth(tm)?(state.previous_rows??[]):snapshotRows(fm);
  let derived=!rawFrom.length||fm===tm;
- let fr=derived?deriveMonthStartRows(tm,rawTo):mainRows(rawFrom);
+ let fr=derived?deriveMonthStartRows(tm,rawTo):mainRows(rawFrom,reportAsOfDate(fm));
  return{fr,tr,derived};
 }
 function monthRangeText(fm,tm,derived=false){
@@ -8132,6 +8210,7 @@ function renderMonthSelectors(){
 }
 function renderMonthComparison(){
  if(!snapshotReady){
+   lockLabel();
    $('snapshotSetupNotice').classList.remove('hidden');
    $('snapshotSetupNotice').innerHTML='月份比較功能尚未啟用。請先在 Supabase SQL Editor 執行我提供的 <b>monthly_snapshot_migration.sql</b>，只需要執行一次。';
    $('monthCompareKpis').innerHTML='';
@@ -8147,7 +8226,7 @@ function renderMonthComparison(){
  if($('saveSnapshotBtn'))$('saveSnapshotBtn').disabled=false;
  if($('importSnapshotBtn'))$('importSnapshotBtn').disabled=false;
 
- renderMonthSelectors();
+ renderMonthSelectors();lockLabel();$('monthAudit').textContent='';
  let fm=$('compareFrom').value,tm=$('compareTo').value;
  if(!fm||!tm){
    $('monthCompareKpis').innerHTML='';
@@ -8157,8 +8236,9 @@ function renderMonthComparison(){
  }
  let {fr,tr,derived}=monthComparisonRows(fm,tm);
  let totalNet=tr.length-fr.length;
+ $('monthAudit').textContent=monthAudit(fm,tm,fr,tr,derived);
  if(derived){
-   let monthLogs=meaningfulMonthChanges(tm);
+   let monthLogs=reportMonthChanges(tm);
    let joins=monthLogs.filter(c=>c.change_type==='新增').length;
    let resigns=monthLogs.filter(c=>c.change_type==='離職').length;
    let transfers=monthLogs.filter(c=>c.change_type==='轉調').length;
@@ -8468,8 +8548,8 @@ function renderChanges(){
  // V115：管理員在編輯模式直接點整列即可開啟該筆紀錄。
  document.querySelectorAll('#changesBody tr.change-row-clickable').forEach(tr=>{
    const openRowEditor=()=>{
-     let id=Number(tr.dataset.changeId);
-     if(Number.isFinite(id))openChangeEditor(id);
+     const id=tr.dataset.changeId;
+     if(id)openChangeEditor(id);
    };
    tr.onclick=e=>{
      if(e.target.closest('input,button,a,select,textarea,label'))return;
@@ -8615,7 +8695,10 @@ window.renewContractThreeYears=async no=>{
  let oldEnd=String(c.contract_end_date||'').slice(0,10),newEnd=contractAddYearsClamped(oldEnd,3);
  if(!oldEnd||!newEnd)return alert('合約到期日格式不正確。');
  if(!confirm(`${no}｜${p.name}\n\n確認續約 3 年嗎？\n${oldEnd} → ${newEnd}`))return;
- let {error}=await db.from('foreign_contracts').update({
+ await saveWind(p,null,{
+   employee_no:no,employee_name:p.name,change_type:'續約',old_group:p.group_name||null,new_group:p.group_name||null,
+   detail:`外籍合約：${oldEnd} → ${newEnd}｜續約三年`,change_date:todayISO(),created_by:user.id
+ },{
    contract_end_date:newEnd,
    nonrenewal_confirmed_at:null,
    nonrenewal_for_end_date:null,
@@ -8624,15 +8707,8 @@ window.renewContractThreeYears=async no=>{
    last_previous_end_date:oldEnd,
    updated_by:user.id,
    updated_at:new Date().toISOString()
- }).eq('employee_no',no);
- if(error){alert('續約失敗：'+error.message);return}
- let {error:logError}=await db.from('personnel_changes').insert({
-   employee_no:no,employee_name:p.name,change_type:'續約',old_group:p.group_name||null,new_group:p.group_name||null,
-   detail:`外籍合約：${oldEnd} → ${newEnd}｜續約三年`,change_date:todayISO(),created_by:user.id
  });
- if(logError)console.error('續約紀錄寫入失敗',logError);
- await loadAll();
- showPage('contracts');
+ refreshView();
  alert(`${no} 已確認續約，合約到期日更新為 ${newEnd}。`);
 };
 window.markContractNonrenewal=async no=>{
@@ -8645,21 +8721,17 @@ window.markContractNonrenewal=async no=>{
  let note=prompt(`${no}｜${p.name}\n確認「不續約」？\n\n可輸入備註（可留空）：`,'') ;
  if(note===null)return;
  if(!confirm(`確定將 ${no} 標記為不續約？\n合約到期：${end}\n\n之後進入 30 天內時，閃電會提醒主管安排離廠。`))return;
- let {error}=await db.from('foreign_contracts').update({
+ await saveWind(p,null,{
+   employee_no:no,employee_name:p.name,change_type:'不續約',old_group:p.group_name||null,new_group:p.group_name||null,
+   detail:`合約到期：${end}｜確認不續約${String(note||'').trim()?`｜備註：${String(note).trim()}`:''}`,change_date:todayISO(),created_by:user.id
+ },{
    nonrenewal_confirmed_at:new Date().toISOString(),
    nonrenewal_for_end_date:end,
    nonrenewal_note:String(note||'').trim()||null,
    updated_by:user.id,
    updated_at:new Date().toISOString()
- }).eq('employee_no',no);
- if(error){alert('更新失敗：'+error.message);return}
- let {error:logError}=await db.from('personnel_changes').insert({
-   employee_no:no,employee_name:p.name,change_type:'不續約',old_group:p.group_name||null,new_group:p.group_name||null,
-   detail:`合約到期：${end}｜確認不續約${String(note||'').trim()?`｜備註：${String(note).trim()}`:''}`,change_date:todayISO(),created_by:user.id
  });
- if(logError)console.error('不續約紀錄寫入失敗',logError);
- await loadAll();
- showPage('contracts');
+ refreshView();
 };
 window.clearContractNonrenewal=async no=>{
  if(!isAdmin())return;
@@ -8669,18 +8741,14 @@ window.clearContractNonrenewal=async no=>{
  if(!c||!p)return alert('找不到這筆外籍合約資料。');
  if(!confirm(`確定取消 ${no}｜${p.name} 的「不續約」標記？\n取消後會重新回到 100 天內待確認。`))return;
  let end=String(c.contract_end_date||'').slice(0,10);
- let {error}=await db.from('foreign_contracts').update({
-   nonrenewal_confirmed_at:null,nonrenewal_for_end_date:null,nonrenewal_note:null,
-   updated_by:user.id,updated_at:new Date().toISOString()
- }).eq('employee_no',no);
- if(error){alert('更新失敗：'+error.message);return}
- let {error:logError}=await db.from('personnel_changes').insert({
+ await saveWind(p,null,{
    employee_no:no,employee_name:p.name,change_type:'取消不續約',old_group:p.group_name||null,new_group:p.group_name||null,
    detail:`取消不續約｜合約到期：${end}`,change_date:todayISO(),created_by:user.id
+ },{
+   nonrenewal_confirmed_at:null,nonrenewal_for_end_date:null,nonrenewal_note:null,
+   updated_by:user.id,updated_at:new Date().toISOString()
  });
- if(logError)console.error('取消不續約紀錄寫入失敗',logError);
- await loadAll();
- showPage('contracts');
+ refreshView();
 };
 
 async function exportContractExcel(){
@@ -8816,7 +8884,7 @@ function syncPersonSpecialActions(p=null){
  if($('personResignBtn'))$('personResignBtn').textContent=plannedResign?'修改離職日期':'辦理離職';
 }
 
-let annualLeaveEditorToken=0,annualLeaveData=null,annualLeaveEditId=null,annualLeaveBusy=false;
+let leavePending=false,annualLeaveEditorToken=0,annualLeaveData=null,annualLeaveEditId=null,annualLeaveBusy=false;
 let annualLeavePinnedShift='',annualLeaveManualShift=false;
 function leaveAddDays(date,days){const d=new Date(date+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
 function leaveShiftAt(date){
@@ -8855,18 +8923,30 @@ function renderAnnualLeave(data){
  $('mLeaveHistory').innerHTML=rows.length?rows.map(row=>`<div style="padding:10px 0;border-bottom:1px solid #e2e8f0"><strong>${esc(row.start_date)}${row.end_date!==row.start_date?' ～ '+esc(row.end_date):''}｜${esc(row.days)} 天${row.applied_shift?'（'+esc(row.applied_shift==='夜'?'晚班':row.applied_shift+'班')+'）':''}${row.shift_override?' · 人工確認班別':''}</strong><div class="mini">扣抵期間 ${esc(row.period_start)} ～ ${esc(row.period_end)}${row.note?'｜'+esc(String(row.note).replace(/^(LINE 私訊特休)[｜|]\s*[a-f0-9]{12}$/i,'$1')):''}</div>${!row.voided?`<button type="button" class="btn" data-leave-edit="${esc(row.id)}">編輯</button> <button type="button" class="btn" data-leave-void="${esc(row.id)}">移除</button>`:''}</div>`).join(''):'尚無使用紀錄。';
  $('mLeaveSave').disabled=!data.hire_date||!!data.inactive;
 }
+function resetLeavePanel(){
+ annualLeaveEditorToken++;annualLeaveData=null;leavePending=false;
+ $('mLeaveSection').open=false;
+ $('mLeaveSave').disabled=true;
+ for(const id of ['mLeaveHistory','mLeaveStatus','mLeaveSummary'])$(id).textContent='';
+}
+$('mLeaveSection').ontoggle=()=>{
+ if($('mLeaveSection').open&&isAdmin()&&/^Z/i.test(editNo||'')&&!annualLeaveData&&!leavePending)
+   return loadAnnualLeaveEditor(editNo);
+};
 async function loadAnnualLeaveEditor(no,keepForm=false){
  const ticket=++annualLeaveEditorToken;annualLeaveData=null;
  if(!keepForm)resetLeaveUsageForm();
  $('mLeaveSave').disabled=true;$('mLeaveHistory').innerHTML='';
  $('mLeaveSummary').textContent=no?'讀取並計算特休中…':'請先儲存新人資料，再登記特休。';
  if(!no)return;
+ leavePending=true;
  try{
    const {data,error}=await db.rpc('annual_leave_snapshot',{p_employee_no:no});
    if(ticket!==annualLeaveEditorToken||editNo!==no)return;
    if(error)throw error;if(!data?.found)throw new Error('找不到員工資料');
-   annualLeaveData=data;peopleLeaveBalances.set(no,data);renderAnnualLeave(data);renderPeople();if(!keepForm)recalcLeaveDates(true);
- }catch(error){if(ticket===annualLeaveEditorToken)$('mLeaveStatus').textContent='特休讀取失敗：'+error.message;}
+   annualLeaveData=data;peopleLeaveBalances.set(no,data);renderAnnualLeave(data);if($('people').classList.contains('active'))renderPeople();if(!keepForm)recalcLeaveDates(true);
+ }catch(error){if(ticket===annualLeaveEditorToken)$('mLeaveStatus').textContent='特休讀取失敗，請收合後再展開。'+error.message;}
+ finally{if(ticket===annualLeaveEditorToken)leavePending=false}
 }
 $('mLeaveReset').onclick=()=>{if(!annualLeaveBusy)resetLeaveUsageForm();};
 $('mLeaveDate').onchange=()=>{annualLeaveManualShift=false;annualLeavePinnedShift='';$('mLeaveShift').value='';recalcLeaveDates(true);};
@@ -9031,15 +9111,20 @@ $('batchLeaveSave').onclick=async()=>{
  }
  if(saved){
    $('batchLeaveModal').classList.remove('show');batchLeaveSelected.clear();batchLeaveRows=[];
-   try{await loadAll();renderAll();alert(`已登記 ${rows.length} 人的特休，剩餘天數已更新；可至各人特休紀錄編輯或移除。`);}
+   try{await refreshLeave(rows.map(r=>r.no));renderAll();alert(`已登記 ${rows.length} 人的特休，剩餘天數已更新；可至各人特休紀錄編輯或移除。`);}
    catch(error){alert(`已成功登記 ${rows.length} 人，但畫面更新失敗，請重新整理；不要再次登記。`);}
  }
  batchLeaveBusyState(false);
 };
 
+let personVersion=null;
+function editorVersion(person){
+ const c=contracts.find(x=>x.employee_no===person?.employee_no);
+ return JSON.stringify([person?.employee_no,person?.updated_at,c?.updated_at,c?.contract_end_date,!!c]);
+}
 function openPerson(p=null,area=null){
  if(!isAdmin())return;
- editNo=p?.employee_no||null;
+ editNo=p?.employee_no||null;personVersion=editorVersion(p);
  $('personModalTitle').textContent=p?'人員操作':'新增人員';
  $('mNo').value=p?.employee_no||'';
  $('mNo').disabled=false;
@@ -9076,12 +9161,11 @@ function openPerson(p=null,area=null){
  syncPersonEditorStatus(p);
  syncPersonSpecialActions(p);
  refreshChangePreview();
- $('personModal').classList.add('show');
- $('mLeaveSection').open=false;
+ $('personModal').classList.add('show');personInitial=personSignature();
+ resetLeavePanel();
  $('mLeaveSection').querySelectorAll('details').forEach(el=>el.open=false);
  $('mLeaveSection').classList.toggle('hidden',!/^Z/i.test(editNo||''));
- if(/^Z/i.test(editNo||''))void loadAnnualLeaveEditor(editNo);
- else{annualLeaveEditorToken++;annualLeaveData=null;}
+
 }
 
 function syncIdentityFromEmployeeNo({fromUser=false}={}){
@@ -9160,14 +9244,12 @@ if($('personCancelResignBtn'))$('personCancelResignBtn').onclick=async()=>{
  let oldDate=String(p.resigned_at||'').slice(0,10);
  if(!oldDate||oldDate<=todayISO())return alert('這不是尚未生效的預定離職，請使用「取消離職／恢復在職」。');
  if(!confirm(`${p.employee_no}｜${p.name}\n\n確定取消原訂 ${oldDate} 的離職排程嗎？`))return;
- let {error}=await db.from('employees').update({
+ await saveWind(p,{
    status:'在職',
    resigned_at:null,
    updated_by:user.id,
    updated_at:new Date().toISOString()
- }).eq('employee_no',p.employee_no);
- if(error){alert('取消預定離職失敗：'+error.message);return}
- let {error:changeError}=await db.from('personnel_changes').insert({
+ },{
    employee_no:p.employee_no,
    employee_name:p.name,
    change_type:'取消離職',
@@ -9177,11 +9259,8 @@ if($('personCancelResignBtn'))$('personCancelResignBtn').onclick=async()=>{
    change_date:todayISO(),
    created_by:user.id
  });
- if(changeError)alert('已取消預定離職，但人員變動紀錄寫入失敗：'+changeError.message);
  $('personModal').classList.remove('show');
- await loadAll();
- await syncCurrentMonthSnapshot();
- renderAll();
+ refreshView();
  alert(`已取消 ${p.employee_no}｜${p.name} 原訂 ${oldDate} 的離職排程。`);
 };
 if($('personResignBtn'))$('personResignBtn').onclick=()=>{if(!isAdmin()||!editNo)return;let no=editNo;$('personModal').classList.remove('show');openResign(no);};
@@ -9306,8 +9385,10 @@ $('personSave').onclick=async()=>{
  syncIdentityFromEmployeeNo({fromUser:false});
  let draft=personDraft(),no=draft.employee_no,name=draft.name;
  if(!no||!name){alert('請輸入工號與姓名');return}
+ if(!contractsReady&&/^[WZ]/.test(no))return alert('合約未完整載入，請重新整理後再編輯。');
 
  let old=employees.find(x=>x.employee_no===editNo);
+ if(editNo&&(!old||personVersion!==editorVersion(old)))return alert('人員或合約已變動，請重新開啟人員資料核對');
  let oldNo=old?.employee_no||null;
  const endingSupport=old?.temporary_status==='支援'&&!draft.temporary_status;
  const returnDay=endingSupport?$('mActualReturn').value:'';
@@ -9325,6 +9406,7 @@ $('personSave').onclick=async()=>{
    pendingShift=null;
    shiftEffectiveDate=null;
  }
+ if(draft.hire_date&&[tempStart,expectedReturn,draft.contract_end_date,old?.resigned_at,old?.transferred_at].some(d=>d&&d<draft.hire_date))return alert('到職日期晚於人員異動或合約到期日，請核對。');
  if(tempStatus==='返校'&&!no.startsWith('X'))return alert('「返校」只適用建教生（X 工號）。');
  if(tempStatus==='返鄉'&&!/^[WZ]/.test(no))return alert('「返鄉」只適用 W／Z 外籍人員。');
  if(tempStatus&&tempStart&&expectedReturn&&expectedReturn<=tempStart)return alert('預計返廠上班日必須晚於開始日。');
@@ -9340,14 +9422,11 @@ $('personSave').onclick=async()=>{
    if(!confirm(`到職日更正：${old.hire_date||'—'} → ${draft.hire_date||'—'}\n本期法定天數：${plan.old_period?.days??0} → ${plan.new_period?.days??0}\n${rows.join('\n')}\n${totals.join('\n')}\n原特休紀錄保留。確定儲存？`))return;
  }
  let diffs=personDiffs(old,draft);
+ if(old&&oldNo===no&&!diffs.length&&personInitial===personSignature()){$('personModal').classList.remove('show');return}
  if(old && oldNo!==no){
    let exists=employees.some(x=>x.employee_no===no && x.employee_no!==oldNo);
    if(exists)return alert(`工號 ${no} 已經存在，請確認是不是重複資料。`);
 
-   let {error:renameError}=await db.rpc('admin_rename_employee',{p_old_no:oldNo,p_new_no:no});
-   if(renameError){alert('工號修改失敗：'+renameError.message);return}
-   old={...old,employee_no:no};
-   editNo=no;
  }
 
  let payload={
@@ -9374,30 +9453,14 @@ $('personSave').onclick=async()=>{
  };
  if(!old)payload.created_by=user.id;
 
- let q=old?db.from('employees').update(payload).eq('employee_no',no):db.from('employees').insert(payload);
- let {error}=await q;
- if(error){alert(error.message);return}
-
- let contractEnd=draft.contract_end_date,isForeign=/^[WZ]/.test(no);
- if(isForeign&&contractEnd){
-   let oldContractRow=contracts.find(c=>normalizeNo(c.employee_no)===no);
-   let contractPayload={
-     employee_no:no,
-     contract_end_date:contractEnd,
-     updated_by:user.id,
-     updated_at:new Date().toISOString()
-   };
-   if(oldContractRow&&String(oldContractRow.contract_end_date||'').slice(0,10)!==String(contractEnd).slice(0,10)){
-     contractPayload.nonrenewal_confirmed_at=null;
-     contractPayload.nonrenewal_for_end_date=null;
-     contractPayload.nonrenewal_note=null;
-   }
-   let {error:ce}=await db.from('foreign_contracts').upsert(contractPayload,{onConflict:'employee_no'});
-   if(ce){alert('人員已儲存，但合約日期儲存失敗：'+ce.message);return}
- }else{
-   await db.from('foreign_contracts').delete().eq('employee_no',no)
+ const priorContract=contracts.find(c=>normalizeNo(c.employee_no)===(oldNo||no));
+ const end=/^[WZ]/.test(no)?draft.contract_end_date:null;
+ const contractChanged=(priorContract?.contract_end_date||null)!==end;
+ let contract,log;
+ if(contractChanged){
+   if(!end&&!confirm('確定清除 '+no+' 的合約資料？'))return;
+   contract=end?{contract_end_date:end,nonrenewal_confirmed_at:null,nonrenewal_for_end_date:null,nonrenewal_note:null}:null;
  }
-
  if(diffs.length && (endingSupport||$('mLogChange').checked)){
    let type=old?'修改':'新增';
    let oldTemp=String(old?.temporary_status||'');
@@ -9417,7 +9480,7 @@ $('personSave').onclick=async()=>{
      type='工號更正';
    }
 
-   let {error:changeError}=await db.from('personnel_changes').insert({
+   log={
      employee_no:no,
      employee_name:name,
      change_type:type,
@@ -9428,14 +9491,13 @@ $('personSave').onclick=async()=>{
      // 先建檔不代表已經到職，避免月報提前出現新增人力。
      change_date:returnDay||(!old?(payload.hire_date||todayISO()):todayISO()),
      created_by:user.id
-   });
-   if(changeError)alert('人員資料已儲存，但異動紀錄寫入失敗：'+changeError.message);
+   };
  }
+ await saveWind(old,payload,log,contract);
 
  $('personModal').classList.remove('show');
- await loadAll();
- await syncCurrentMonthSnapshot();
- renderAll();
+ refreshView();
+ if(no.startsWith('Z')&&(hireCorrection||!old||oldNo!==no))await refreshLeaveAfterSave([no]);
 };
 
 
@@ -9578,17 +9640,14 @@ $('transferSave').onclick=async()=>{
  if(!confirm(`${p.employee_no}｜${p.name}\n\n確定設定 ${date} 起轉調至「${target}」嗎？\n\n轉調不是離職；生效日前仍計入風力人力，生效日當天起才會從風力統計扣除。`))return;
  $('transferSave').disabled=true;
  try{
-   let {error}=await db.from('employees').update({
+   let detail=`轉調至：${target}`;
+   if(note)detail+=`｜${note}`;
+   await saveWind(p,{
      transferred_at:date,
      transferred_to:target,
      updated_by:user.id,
      updated_at:new Date().toISOString()
-   }).eq('employee_no',p.employee_no);
-   if(error)throw error;
-
-   let detail=`轉調至：${target}`;
-   if(note)detail+=`｜${note}`;
-   let {error:changeError}=await db.from('personnel_changes').insert({
+   },{
      employee_no:p.employee_no,
      employee_name:p.name,
      change_type:'轉調',
@@ -9598,12 +9657,9 @@ $('transferSave').onclick=async()=>{
      change_date:date,
      created_by:user.id
    });
-   if(changeError)throw changeError;
 
    $('transferPickerModal').classList.remove('show');
-   await loadAll();
-   await syncCurrentMonthSnapshot();
-   renderAll();
+   refreshView();
    if(date>todayISO())alert(`已排定 ${date} 轉調至 ${target}。在 ${date} 前仍會計入風力事業部人力，到了生效日才自動扣除。`);
    else alert(`已完成轉調至 ${target}。此人員資料仍保留，但已不計入風力事業部人力。`);
  }catch(e){
@@ -9623,14 +9679,12 @@ $('transferCancelExisting').onclick=async()=>{
  if(!confirm(`${p.employee_no}｜${p.name}\n\n確定取消原轉調${oldTo?'至「'+oldTo+'」':''}嗎？`))return;
  $('transferCancelExisting').disabled=true;
  try{
-   let {error}=await db.from('employees').update({
+   await saveWind(p,{
      transferred_at:null,
      transferred_to:null,
      updated_by:user.id,
      updated_at:new Date().toISOString()
-   }).eq('employee_no',p.employee_no);
-   if(error)throw error;
-   let {error:changeError}=await db.from('personnel_changes').insert({
+   },{
      employee_no:p.employee_no,
      employee_name:p.name,
      change_type:'取消轉調',
@@ -9640,11 +9694,8 @@ $('transferCancelExisting').onclick=async()=>{
      change_date:todayISO(),
      created_by:user.id
    });
-   if(changeError)throw changeError;
    $('transferPickerModal').classList.remove('show');
-   await loadAll();
-   await syncCurrentMonthSnapshot();
-   renderAll();
+   refreshView();
    alert('已取消轉調，此人員重新依目前日期規則計入風力事業部人力。');
  }catch(e){
    alert('取消轉調失敗：'+(e?.message||e));
@@ -9697,13 +9748,9 @@ $('employeeDataDeleteBtn').onclick=async()=>{
  if(confirmText===null)return;
  if(normalizeNo(confirmText)!==person.employee_no)return alert('工號輸入不符，已取消刪除。');
 
- let {error}=await db.rpc('admin_delete_employee',{p_employee_no:person.employee_no});
- if(error){alert('刪除失敗：'+error.message);return}
-
+ await saveWind(person,null,null,undefined,null,true);
  $('employeeDataManageModal').classList.remove('show');
- await loadAll();
- await syncCurrentMonthSnapshot();
- renderAll();
+ refreshView();
  alert(`${person.employee_no}｜${person.name} 已永久刪除。`);
 };
 
@@ -9718,6 +9765,13 @@ $('restorePickerSearch').oninput=populateRestorePicker;
 $('restorePickerSelect').onchange=syncRestorePickerState;
 $('restoreMode').onchange=syncRestoreModeFields;
 $('restorePickerClose').onclick=$('restorePickerCancel').onclick=()=>$('restorePickerModal').classList.remove('show');
+function matchingResignation(person){
+ const date=person.resigned_at?.slice(0,10);
+ if(!date)return null;
+ const matches=changes.filter(c=>c.employee_no===person.employee_no&&c.change_type==='離職'&&c.change_date?.slice(0,10)===date);
+ if(matches.length>1)throw Error('同日有多筆離職紀錄，請先核對');
+ return matches[0]||null;
+}
 $('restoreSave').onclick=async()=>{
  if(!isAdmin())return;
  let no=$('restorePickerSelect').value;
@@ -9727,8 +9781,9 @@ $('restoreSave').onclick=async()=>{
  let home=$('restoreMode').value==='homeleave';
  let start=home?$('restoreTempStart').value:'';
  let back=home?$('restoreExpectedReturn').value:'';
+ if(home&&start&&p.hire_date&&start<p.hire_date)return alert('返鄉日不可早於到職日');
  if(home&&!start)return alert('請填寫返鄉開始日。');
- if(home&&back&&back<start)return alert('預計返廠日不能早於返鄉開始日。');
+ if(home&&back&&back<=start)return alert('預計返廠日須晚於返鄉開始日。');
  if(!confirm(`${p.employee_no}｜${p.name}
 
 確定取消原訂離職並恢復在職${home?'，同時設定為返鄉狀態':''}嗎？`))return;
@@ -9744,18 +9799,7 @@ $('restoreSave').onclick=async()=>{
      updated_by:user.id,
      updated_at:new Date().toISOString()
    };
-   let {error}=await db.from('employees').update(payload).eq('employee_no',p.employee_no);
-   if(error)throw error;
-
-   let candidates=changes
-     .filter(c=>String(c.employee_no||'')===p.employee_no)
-     .filter(c=>['離職','返鄉'].includes(String(c.change_type||'')))
-     .sort((a,b)=>{
-       let am=oldResign&&String(a.change_date||'').slice(0,10)===oldResign?1:0;
-       let bm=oldResign&&String(b.change_date||'').slice(0,10)===oldResign?1:0;
-       return bm-am||(Number(b.id)||0)-(Number(a.id)||0);
-     });
-   let target=candidates[0]||null;
+   const target=matchingResignation(p);
    let note=$('restoreNote').value.trim();
    let type=home?'返鄉':'取消離職';
    let changeDate=home?start:todayISO();
@@ -9767,33 +9811,12 @@ $('restoreSave').onclick=async()=>{
      note?`備註：${note}`:''
    ].filter(Boolean).join('｜');
 
-   if(target){
-     let {error:changeError}=await db.from('personnel_changes').update({
-       change_type:type,
-       old_group:p.group_name||target.old_group||null,
-       new_group:p.group_name||target.new_group||null,
-       detail,
-       change_date:changeDate
-     }).eq('id',target.id);
-     if(changeError)throw changeError;
-   }else{
-     let {error:changeError}=await db.from('personnel_changes').insert({
-       employee_no:p.employee_no,
-       employee_name:p.name,
-       change_type:type,
-       old_group:p.group_name||null,
-       new_group:p.group_name||null,
-       detail,
-       change_date:changeDate,
-       created_by:user.id
-     });
-     if(changeError)throw changeError;
-   }
+   await saveWind(p,payload,{employee_no:p.employee_no,employee_name:p.name,change_type:type,
+     old_group:p.group_name||target?.old_group||null,new_group:p.group_name||target?.new_group||null,
+     detail,change_date:changeDate},undefined,target);
 
    $('restorePickerModal').classList.remove('show');
-   await loadAll();
-   await syncCurrentMonthSnapshot();
-   renderAll();
+   refreshView();
    if(home&&start>todayISO())alert(`已取消 ${oldResign||'原訂'} 離職並恢復在職。返鄉預排從 ${start} 開始，開始日前會顯示「${returnDateLabel(start)} 起返鄉」，到了當天才會顯示「返鄉中」。`);
    else if(home)alert('已取消離職並恢復在職，目前狀態已改為「返鄉中」。');
    else alert('已取消離職並恢復在職。');
@@ -9835,42 +9858,16 @@ $('resignClose').onclick=$('resignCancel').onclick=()=>$('resignModal').classLis
 $('resignSave').onclick=async()=>{
  let p=employees.find(x=>x.employee_no===resignNo),date=$('rDate').value;
  if(!p||!date)return;
+ if(p.hire_date&&date<p.hire_date)return alert('離職日不可早於到職日');
  let future=date>todayISO();
- let previousDate=String(p.resigned_at||'').slice(0,10);
- let {error}=await db.from('employees').update({
-   // V120：預定離職日尚未到，仍保留在職；到離職日當天才正式離職。
-   status:future?'在職':'離職',
-   resigned_at:date,
-   updated_by:user.id,
-   updated_at:new Date().toISOString()
- }).eq('employee_no',p.employee_no);
- if(error){alert(error.message);return}
-
  let detail=`${$('rReason').value}${$('rNote').value?'｜'+$('rNote').value:''}`;
- let existingChange=previousDate?changes.find(c=>
-   c.employee_no===p.employee_no &&
-   c.change_type==='離職' &&
-   String(c.change_date||'').slice(0,10)===previousDate
- ):null;
- let changeResult=existingChange
-   ? await db.from('personnel_changes').update({change_date:date,detail}).eq('id',existingChange.id)
-   : await db.from('personnel_changes').insert({
-       employee_no:p.employee_no,
-       employee_name:p.name,
-       change_type:'離職',
-       old_group:p.group_name,
-       new_group:null,
-       detail,
-       change_date:date,
-       created_by:user.id
-     });
- let changeError=changeResult.error;
- if(changeError)alert('離職日期已儲存，但人員異動紀錄寫入失敗：'+changeError.message);
+ const existingChange=matchingResignation(p);
+ await saveWind(p,{status:future?'在職':'離職',resigned_at:date},
+   existingChange?{change_date:date,detail}:{employee_no:p.employee_no,employee_name:p.name,change_type:'離職',
+   old_group:p.group_name,new_group:null,detail,change_date:date},undefined,existingChange);
 
  $('resignModal').classList.remove('show');
- await loadAll();
- await syncCurrentMonthSnapshot();
- renderAll();
+ refreshView();
  if(future){
    alert(`已登記 ${date} 預定離職。此人員在 ${date} 前會繼續留在人員名單與所有在職統計；到了離職日當天才會自動扣除。需要取消時，可從「人員操作 → 取消預定離職」復原。`);
  }
@@ -9889,7 +9886,7 @@ function snapshotPayload(month,p){
    level:p.level||null,
    supervisor_groups:p.supervisor_groups||null,
    nationality:p.nationality||deriveNationality(p.employee_no),
-   area:isOverseas(p)?'海外事業部':'本部',
+   area:p._historyArea||(isOverseas(p)?'海外事業部':'本部'),
    hire_date:p.hire_date||null,
    status:p.status==='留停'?'留停':'在職',
    note:p.note||null,
@@ -9900,41 +9897,48 @@ function snapshotPayload(month,p){
    captured_by:user.id
  };
 }
+function lockLabel(){
+ const m=$('snapshotMonth').value,b=$('monthLock'),locked=monthState.get(m)?.locked;
+ b.hidden=!isAdmin()||!m||m>=monthKey()||!snapshotRows(m).length;
+ b.textContent=locked?'解除鎖定':'鎖定月份';
+ for(const id of ['saveSnapshotBtn','importSnapshotBtn'])$(id).disabled=!!locked||!snapshotReady||!monthEnabled;
+}
+$('snapshotMonth').addEventListener('change',lockLabel);
+async function writeMonth(m,rows,lock=null,current=false){
+ if(!isAdmin()||!snapshotReady||!monthEnabled)throw Error('請先完成 V150 月份保護設定');
+ const ticket=loadTicket;
+ const {data,error}=await db.rpc('wind_month_v150',{p_month:monthDate(m),p_revision:monthState.get(m)?.revision||0,
+   p_rows:rows,p_lock:lock,p_staff:current?Object.fromEntries(employees.map(p=>[p.employee_no,p.updated_at??null])):null});
+ if(error)throw error;
+ if(ticket!==loadTicket||data?.month_date!==monthDate(m))throw Error('登入或月份已變動，請重新整理核對');
+ if(data.logs)changes=changes.filter(c=>monthKey(c.change_date)!==m).concat(data.logs.map(c=>({...c}))).sort((a,b)=>b.id-a.id);
+ monthState.set(m,data);if(lock!==null)renderMonthComparison();
+}
+$('monthLock').onclick=async()=>{
+ const m=$('snapshotMonth').value,lock=!monthState.get(m)?.locked;
+ if(!confirm('確認'+(lock?'鎖定':'解除鎖定')+' '+m+' 的月份紀錄？'))return;
+ await writeMonth(m,null,lock);
+};
 async function saveSnapshotRows(month,rows,{quiet=false}={}){
- if(!isAdmin())return false;
- let client=await ensureDbClient();
- if(!snapshotReady){if(!quiet)alert('請先執行 monthly_snapshot_migration.sql');return false}
- let valid=activeRows(rows).filter(p=>p.employee_no&&p.name);
- let {error:delError}=await client.from('monthly_personnel_snapshots').delete().eq('snapshot_month',monthDate(month));
- if(delError)throw delError;
- for(let i=0;i<valid.length;i+=200){
-   let batch=valid.slice(i,i+200).map(p=>snapshotPayload(month,p));
-   let {error}=await client.from('monthly_personnel_snapshots').insert(batch);
-   if(error)throw error;
+ const date=reportAsOfDate(month);
+ const valid=rows.filter(p=>isActiveAsOf(p,date)).map(p=>snapshotPayload(month,p));
+ if(!valid.length||valid.some(p=>!p.name||!p.employee_no)||new Set(valid.map(p=>normalizeNo(p.employee_no))).size!==valid.length)
+   throw Error('名單為空、缺少工號或姓名，或有重複工號，未覆蓋原紀錄。');
+ if(quiet){
+   const prev=new Map(snapshotRows(month).map(p=>[p.employee_no,p]));
+   if(prev.size===valid.length&&valid.every(p=>Object.keys(p).every(k=>k==='captured_by'||p[k]===prev.get(p.employee_no)?.[k])))return true;
  }
- let sm=await client.from('monthly_personnel_snapshots').select('*').order('snapshot_month',{ascending:true}).order('employee_no',{ascending:true});
- if(sm.error)throw sm.error;
- snapshots=sm.data||[];
- if(!quiet)$('snapshotStatus').textContent=`已儲存 ${monthLabel(month)} 月份紀錄，共 ${valid.length} 人。`;
- try{renderChanges()}catch(renderErr){console.error('月份畫面更新失敗',renderErr)}
+ await writeMonth(month,valid,null,rows===employees);
+ snapshots=snapshots.filter(p=>snapshotMonthOf(p)!==month).concat(valid);lockLabel();
+ if($('changes').classList.contains('active'))renderMonthComparison();
+ if(!quiet)$('snapshotStatus').textContent='已儲存 '+month+'，共 '+valid.length+' 人。';
  return true;
 }
-async function syncCurrentMonthSnapshot(){
- if(!isAdmin()||!snapshotReady)return false;
- try{
-   await saveSnapshotRows(monthKey(),employees,{quiet:true});
-   return true;
- }catch(e){
-   console.error('自動同步本月月份紀錄失敗',e);
-   $('snapshotStatus').textContent='人員資料已更新，但本月月份紀錄自動同步失敗：'+e.message;
-   return false;
- }
-}
-
 $('saveSnapshotBtn').onclick=async()=>{
  let m=$('snapshotMonth').value;
  if(!m)return alert('請先選擇月份');
- if(!confirm(`確定以目前在職名單建立／覆蓋 ${monthLabel(m)} 的月份紀錄嗎？`))return;
+ if(m>monthKey())return alert('無法用目前名單建立未來月份。');
+ if(!confirm(`${m<monthKey()?'目前名單無法還原完整歷史。':''}確定以目前在職名單建立／覆蓋 ${monthLabel(m)} 的月份紀錄嗎？`))return;
  $('snapshotStatus').textContent='正在儲存月份紀錄…';
  try{await saveSnapshotRows(m,employees)}
  catch(e){$('snapshotStatus').textContent='儲存失敗：'+e.message}
@@ -9951,8 +9955,9 @@ $('snapshotExcelFile').onchange=async e=>{
  $('snapshotStatus').textContent=`正在讀取 ${monthLabel(m)} 舊月份 Excel…`;
  try{
    let buf=await file.arrayBuffer(),wb=XLSX.read(buf,{type:'array',cellDates:true}),ws=wb.Sheets[wb.SheetNames[0]],raw=XLSX.utils.sheet_to_json(ws,{defval:''});
-   let mapped=raw.map(mapExcelRow).filter(x=>x.employee_no&&x.name&&x.status!=='離職');
-   let dedup=[...new Map(mapped.map(r=>[r.employee_no,r])).values()];
+   const draft=importSet(raw,true);
+   if(draft.invalid.length)throw Error('缺工號或姓名：第 '+draft.invalid.join('、')+' 列');
+   const dedup=draft.rows.filter(x=>!['離職','轉調'].includes(x.status));
    if(!dedup.length)throw new Error('Excel 找不到可用的工號與姓名');
    if(!confirm(`將以這份 Excel 建立／覆蓋 ${monthLabel(m)} 月份紀錄，共 ${dedup.length} 人。確定嗎？`))return;
    await saveSnapshotRows(m,dedup);
@@ -9964,168 +9969,6 @@ $('snapshotExcelFile').onchange=async e=>{
 };
 $('compareFrom').onchange=renderMonthComparison;
 $('compareTo').onchange=renderMonthComparison;
-
-function exportWindDept(p){
- let j=String(p.job_title||'').replace(/\s+/g,''),g=personGroup(p);
- if(j.includes('副廠長'))return'副廠長';
- if(j.includes('廠長'))return'廠長';
- if(g==='廠務'||j.includes('廠務'))return'廠務';
- if(g==='清根'||j.includes('清根'))return'清根';
- if(g==='電焊'||j.includes('電焊')||j.includes('電銲'))return'電焊';
- if(g==='手焊'||j.includes('手焊')||j.includes('6GR'))return'手焊';
- if(g==='焊接協調'||j.includes('焊接協調')||j.includes('銲接協調'))return'焊接協調';
- if(g==='文管'||j.includes('文管'))return'文管';
- return g||j.slice(0,2)||'其他';
-}
-function exportOverseasDept(p){
- let j=String(p.job_title||'').replace(/\s+/g,''),g=personGroup(p);
- if(j.includes('總經理'))return'總經理';
- if(j.includes('副廠長'))return'副廠長';
- if(j.includes('財務'))return'財務';
- if(j.includes('行政'))return'行政';
- return g||j.slice(0,2)||'其他';
-}
-function sheetFromAOA(aoa,widths,merges=[]){
- let ws=XLSX.utils.aoa_to_sheet(aoa);
- ws['!cols']=widths.map(w=>({wch:w}));
- ws['!merges']=merges;
- return ws;
-}
-function addMergedTitle(aoa,merges,text,cols){
- let r=aoa.length;aoa.push([text]);merges.push({s:{r,c:0},e:{r,c:cols-1}});
-}
-function createForeignSheet(rows,month){
- let aoa=[],merges=[];
- addMergedTitle(aoa,merges,`${monthLabel(month)} 外籍員工`,6);
- aoa.push([]);
- let foreign=activeRows(rows).filter(p=>['Z','W'].includes(personType(p)));
- let primary=['捲板','清根','研磨','手焊','電焊'];
- let extra=[...new Set(foreign.map(personGroup).filter(g=>!primary.includes(g)))].sort((a,b)=>a.localeCompare(b,'zh-Hant'));
- let groups=[...primary,...extra];
- groups.forEach(g=>{
-   let people=foreign.filter(p=>personGroup(p)===g).sort((a,b)=>
-     String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||
-     a.employee_no.localeCompare(b.employee_no)
-   );
-   if(!people.length)return;
-   addMergedTitle(aoa,merges,g,6);
-   aoa.push(['NO.','班別','職別','姓名','工號','台籍主管']);
-   let start=aoa.length;
-   let supervisors=activeRows(rows).filter(p=>
-     personType(p)==='台籍'&&
-     !isOverseas(p)&&
-     p.level==='主管'&&
-     supervisorGroupsOf(p).includes(g)
-   ).map(p=>p.name);
-   let supervisorText=[...new Set(supervisors)].join('、');
-   people.forEach((p,i)=>aoa.push([i+1,effectiveShift(p,reportAsOfDate(month))||'',p.job_title||'',p.name,p.employee_no,i===0?supervisorText:'']));
-   let end=aoa.length-1;
-   if(end>start)merges.push({s:{r:start,c:5},e:{r:end,c:5}});
-   aoa.push([]);
- });
- if(aoa.length===2)aoa.push(['','','','本月份沒有外籍員工','','']);
- return sheetFromAOA(aoa,[6,9,22,14,12,26],merges);
-}
-function createTaiwaneseSheet(rows,month){
- let aoa=[],merges=[];
- addMergedTitle(aoa,merges,`${monthLabel(month)} 台籍員工`,4);
- aoa.push([]);
-
- let taiwan=activeRows(rows).filter(p=>personType(p)==='台籍');
- let wind=taiwan.filter(p=>!isOverseas(p));
- let overseas=taiwan.filter(p=>isOverseas(p));
- const windOrder=['廠長','副廠長','廠務','清根','電焊','手焊','焊接協調','文管'];
- const overseasOrder=['總經理','副廠長','財務','行政'];
- const idx=(arr,v)=>{let i=arr.indexOf(v);return i<0?999:i};
-
- addMergedTitle(aoa,merges,'第一區｜風力事業部',4);
- aoa.push(['NO.','部門','員工','班別']);
- wind.sort((a,b)=>{
-   let da=exportWindDept(a),dbb=exportWindDept(b);
-   return idx(windOrder,da)-idx(windOrder,dbb)||
-     da.localeCompare(dbb,'zh-Hant')||
-     String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||
-     a.employee_no.localeCompare(b.employee_no);
- });
- wind.forEach((p,i)=>aoa.push([i+1,exportWindDept(p),p.name,effectiveShift(p,reportAsOfDate(month))||'']));
- if(!wind.length)aoa.push(['','','目前沒有資料','']);
- aoa.push([]);
-
- addMergedTitle(aoa,merges,'第二區｜海外事業部',4);
- aoa.push(['NO.','部門','員工','班別']);
- overseas.sort((a,b)=>{
-   let da=exportOverseasDept(a),dbb=exportOverseasDept(b);
-   return idx(overseasOrder,da)-idx(overseasOrder,dbb)||
-     da.localeCompare(dbb,'zh-Hant')||
-     String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||
-     a.employee_no.localeCompare(b.employee_no);
- });
- overseas.forEach((p,i)=>aoa.push([i+1,exportOverseasDept(p),p.name,effectiveShift(p,reportAsOfDate(month))||'']));
- if(!overseas.length)aoa.push(['','','目前沒有資料','']);
-
- return sheetFromAOA(aoa,[6,18,18,10],merges);
-}
-function createMonthCountSheet(rows,month){
- let aoa=[],merges=[],asOf=reportAsOfDate(month);
- addMergedTitle(aoa,merges,`${monthLabel(month)} 月份人數`,2);
- aoa.push([]);
- let main=mainRows(rows,asOf),onsite=onsiteRows(rows,asOf),overseas=activeRows(rows,asOf).filter(p=>isOverseas(p)),tc=reportTempCounts(rows,asOf);
- aoa.push(['人力概況','人數']);
- aoa.push(['目前在廠',onsite.length]);
- aoa.push(['在職總人數',main.length]);
- aoa.push(['台籍',main.filter(p=>personType(p)==='台籍').length]);
- aoa.push(['Z',main.filter(p=>personType(p)==='Z').length]);
- aoa.push(['W',main.filter(p=>personType(p)==='W').length]);
- aoa.push(['建教生',main.filter(p=>personType(p)==='建教生').length]);
- aoa.push(['海外事業部',overseas.length]);
- aoa.push([]);
- aoa.push(['人員動態','人數','明細']);
- aoa.push([
-   '支援',
-   tc.support,
-   [
-    tc.taipei?`台北港 ${tc.taipei} 人`:'',
-    tc.east17?`東17 ${tc.east17} 人`:'',
-    tc.manufacturing?`製造部 ${tc.manufacturing} 人`:''
-   ].filter(Boolean).join('｜')||'—'
- ]);
- aoa.push(['返鄉',tc.homeleave,'']);
- aoa.push(['返校',tc.school,'不列入在職總人數']);
- aoa.push([]);
- aoa.push(['目前在廠組別','人數']);
- let counts={};onsite.forEach(p=>{let g=personGroup(p);if(g&&g!=='建教生')counts[g]=(counts[g]||0)+1});
- let groupOrder=new Map(GROUPS.map((g,i)=>[g,i]));
- Object.entries(counts).sort((a,b)=>(groupOrder.get(a[0])??999)-(groupOrder.get(b[0])??999)||b[1]-a[1]).forEach(x=>aoa.push(x));
- aoa.push([]);
- aoa.push(['目前在廠班別','人數']);
- ['日','中','夜'].forEach(sh=>aoa.push([sh,onsite.filter(p=>effectiveShift(p,asOf)===sh).length]));
- return sheetFromAOA(aoa,[28,14],merges);
-}
-function exportDiffRow(label,fromRows,toRows){
- let d=peopleDiff(fromRows,toRows);
- return[label,fromRows.length,toRows.length,toRows.length-fromRows.length,d.added.map(p=>p.employee_no).join('、'),d.removed.map(p=>p.employee_no).join('、')];
-}
-function createDiffSheet(fromRows,toRows,fromMonth,toMonth){
- let aoa=[],merges=[];
- addMergedTitle(aoa,merges,`${monthLabel(fromMonth)} → ${monthLabel(toMonth)} 人員增減`,6);
- aoa.push([]);
- if(!fromRows.length){
-   aoa.push(['說明',`尚未保存 ${monthLabel(fromMonth)} 月份紀錄，因此無法計算完整增減。`]);
-   return sheetFromAOA(aoa,[18,15,15,12,38,38],merges);
- }
- let fr=mainRows(fromRows),tr=mainRows(toRows);
- aoa.push(['分類','前月人數','本月人數','淨增減','新增人員','減少人員']);
- aoa.push(exportDiffRow('在職總人數',fr,tr));
- ['台籍','Z','W','建教生'].forEach(t=>aoa.push(exportDiffRow(t,fr.filter(p=>personType(p)===t),tr.filter(p=>personType(p)===t))));
- aoa.push([]);
- aoa.push(['組別','前月人數','本月人數','淨增減','新增／轉入','減少／轉出']);
- let gs=[...new Set([...fr.map(personGroup),...tr.map(personGroup)])].filter(Boolean);
- let groupOrder=new Map(GROUPS.map((g,i)=>[g,i]));
- gs.sort((a,b)=>(groupOrder.get(a)??999)-(groupOrder.get(b)??999)||a.localeCompare(b,'zh-Hant'));
- gs.forEach(g=>aoa.push(exportDiffRow(g,fr.filter(p=>personGroup(p)===g),tr.filter(p=>personGroup(p)===g))));
- return sheetFromAOA(aoa,[18,12,12,12,42,42],merges);
-}
-
 
 function buildExcelChangeLogSheet(workbook,data){
  let ws=workbook.addWorksheet('人員變動紀錄');
@@ -10181,14 +10024,13 @@ function buildExcelChangeLogSheet(workbook,data){
 }
 
 function collectMonthExportData(tm,fm){
- let toRows=rowsForMonthEnd(tm),rawFromRows=snapshotRows(fm);
- let {fr,derived}=monthComparisonRows(fm,tm);
- let fromRows=derived?fr:rawFromRows;
+ let toRows=rowsForMonthEnd(tm);
+ let {fr,derived,tr:mainTo}=monthComparisonRows(fm,tm);
+ let fromRows=fr;
  let asOf=reportAsOfDate(tm);
 
  let activeTo=activeRows(toRows,asOf);
- let mainTo=mainRows(toRows,asOf);       // 在職總人數（返校已排除）
- let onsiteTo=onsiteRows(toRows,asOf);   // 目前在廠（再扣返鄉/台北港/東17）
+ let onsiteTo=mainTo.filter(p=>!isHomeLeave(p,asOf)&&!isOffsiteSupport(p,asOf));   // 目前在廠（再扣返鄉/台北港/東17）
  let tempCounts=reportTempCounts(toRows,asOf);
  let supportDetails=['台北港','東17','製造部'].map(location=>({
    location,
@@ -10201,11 +10043,11 @@ function collectMonthExportData(tm,fm){
    .sort((a,b)=>String(a.employee_no||'').localeCompare(String(b.employee_no||'')));
 
  // 建教生獨立名冊：包含目前在廠與返校中的建教生，因返校不是離職。
- let studentAll=employmentCurrentForRows(toRows,asOf)
+ let studentAll=toRows.filter(p=>isActiveAsOf(p,asOf))
    .filter(p=>personType(p)==='建教生')
    .sort((a,b)=>String(a.employee_no||'').localeCompare(String(b.employee_no||'')));
 
- let foreign=activeTo.filter(p=>['Z','W'].includes(personType(p))&&!isOverseas(p));
+ let foreign=activeTo.filter(p=>['Z','W'].includes(personType(p)));
  let local=activeTo.filter(p=>personType(p)==='台籍'&&!isOverseas(p));
  let overseas=activeTo.filter(p=>personType(p)==='台籍'&&isOverseas(p));
 
@@ -10256,28 +10098,18 @@ function addStyledHeader(ws,headers){
  let row=ws.addRow(headers);
  styleRow(row,{header:true});
 }
-function buildExcelForeignSheet(workbook,data){
+function buildExcelForeignSheet(workbook,data,written=[]){
  let ws=workbook.addWorksheet('外籍員工',{views:[{state:'frozen',ySplit:3}]});
  ws.columns=[{width:8},{width:10},{width:24},{width:14},{width:14},{width:22}];
  addStyledTitle(ws,`${monthLabel(data.tm)} 外籍員工`,6);
  ws.addRow([]); ws.addRow([]); // provide small spacing before freeze line
- let primary=['捲板','清根','研磨','手焊','電焊'];
- let extra=[...new Set(data.foreign.map(personGroup).filter(g=>!primary.includes(g)))].sort((a,b)=>a.localeCompare(b,'zh-Hant'));
- let groups=[...primary,...extra];
- groups.forEach(g=>{
-   let people=data.foreign.filter(p=>personGroup(p)===g).sort((a,b)=>
-     String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||a.employee_no.localeCompare(b.employee_no)
-   );
-   if(!people.length)return;
+ addStyledHeader(ws,['NO.','班別','職別','姓名','工號','台籍主管']);
+ foreignGroupData(data).forEach(({group:g,people,supervisor:supervisorText,offset})=>{
    addStyledSection(ws,g,6);
-   addStyledHeader(ws,['NO.','班別','職別','姓名','工號','台籍主管']);
-   let supervisors=activeRows(data.toRows).filter(p=>
-     personType(p)==='台籍'&&!isOverseas(p)&&p.level==='主管'&&supervisorGroupsOf(p).includes(g)
-   ).map(p=>p.name);
-   let supervisorText=[...new Set(supervisors)].join('、');
    let startNo=ws.lastRow.number+1;
    people.forEach((p,i)=>{
-     let row=ws.addRow([i+1,effectiveShift(p,data.asOf)||'',p.job_title||'',p.name,p.employee_no,i===0?supervisorText:'']);
+     written.push(p);
+     let row=ws.addRow([offset+i+1,effectiveShift(p,data.asOf)||'',p.job_title||'',p.name,p.employee_no,i===0?supervisorText:'']);
      styleRow(row,{});
    });
    let endNo=ws.lastRow.number;
@@ -10286,67 +10118,27 @@ function buildExcelForeignSheet(workbook,data){
  });
  return ws;
 }
-function exportWindDept(p){
- let j=String(p.job_title||'').replace(/\s+/g,''),g=personGroup(p);
- if(j.includes('副廠長'))return'副廠長';
- if(j.includes('廠長'))return'廠長';
- if(g==='廠務'||j.includes('廠務'))return'廠務';
- if(g==='清根'||j.includes('清根'))return'清根';
- if(g==='電焊'||j.includes('電焊')||j.includes('電銲'))return'電焊';
- if(g==='手焊'||j.includes('手焊')||j.includes('6GR'))return'手焊';
- if(g==='焊接協調'||j.includes('焊接協調')||j.includes('銲接協調'))return'焊接協調';
- if(g==='文管'||j.includes('文管'))return'文管';
- return g||j.slice(0,2)||'其他';
-}
-function exportOverseasDept(p){
- let j=String(p.job_title||'').replace(/\s+/g,''),g=personGroup(p);
- if(j.includes('總經理'))return'總經理';
- if(j.includes('副廠長'))return'副廠長';
- if(j.includes('財務'))return'財務';
- if(j.includes('行政'))return'行政';
- return g||j.slice(0,2)||'其他';
-}
-function buildExcelTaiwanSheet(workbook,data){
+function buildExcelTaiwanSheet(workbook,data,written=[]){
  let ws=workbook.addWorksheet('台籍員工',{views:[{state:'frozen',ySplit:3}]});
  ws.columns=[{width:8},{width:20},{width:18},{width:10}];
  addStyledTitle(ws,`${monthLabel(data.tm)} 台籍員工`,4);
  ws.addRow([]); ws.addRow([]);
- const windOrder=['廠長','副廠長','廠務','清根','電焊','手焊','焊接協調','文管'];
- const overseasOrder=['總經理','副廠長','財務','行政'];
- const idx=(arr,v)=>{let i=arr.indexOf(v);return i<0?999:i};
-
- addStyledSection(ws,'第一區｜風力事業部',4);
+ const {wind,overseas}=taiwanRosterLists(data);
  addStyledHeader(ws,['NO.','部門','員工','班別']);
- let wind=[...data.local].sort((a,b)=>{
-   let da=exportWindDept(a),db=exportWindDept(b);
-   return idx(windOrder,da)-idx(windOrder,db)||da.localeCompare(db,'zh-Hant')||
-    String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||
-    a.employee_no.localeCompare(b.employee_no);
- });
  if(wind.length){
-   wind.forEach((p,i)=>{let row=ws.addRow([i+1,exportWindDept(p),p.name,effectiveShift(p,data.asOf)||'']);styleRow(row,{})})
- }else{
-   let row=ws.addRow(['','','目前沒有資料','']);styleRow(row,{})
+ addStyledSection(ws,'風力事業部',4);
+   wind.forEach((p,i)=>{written.push(p);let row=ws.addRow([i+1,reportWindDept(p),p.name,effectiveShift(p,data.asOf)||'']);styleRow(row,{})})
  }
  ws.addRow([]);
 
- addStyledSection(ws,'第二區｜海外事業部',4);
- addStyledHeader(ws,['NO.','部門','員工','班別']);
- let overseas=[...data.overseas].sort((a,b)=>{
-   let da=exportOverseasDept(a),db=exportOverseasDept(b);
-   return idx(overseasOrder,da)-idx(overseasOrder,db)||da.localeCompare(db,'zh-Hant')||
-    String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||
-    a.employee_no.localeCompare(b.employee_no);
- });
  if(overseas.length){
-   overseas.forEach((p,i)=>{let row=ws.addRow([i+1,exportOverseasDept(p),p.name,effectiveShift(p,data.asOf)||'']);styleRow(row,{})})
- }else{
-   let row=ws.addRow(['','','目前沒有資料','']);styleRow(row,{})
+ addStyledSection(ws,'海外事業部',4);
+   overseas.forEach((p,i)=>{written.push(p);let row=ws.addRow([i+1,reportOverseasDept(p),p.name,effectiveShift(p,data.asOf)||'']);styleRow(row,{})})
  }
  return ws;
 }
 
-function buildExcelStudentSheet(workbook,data){
+function buildExcelStudentSheet(workbook,data,written=[]){
  let ws=workbook.addWorksheet('建教生');
  ws.columns=[
    {width:8},{width:10},{width:18},{width:14},{width:22},{width:14},{width:16}
@@ -10380,6 +10172,7 @@ function buildExcelStudentSheet(workbook,data){
  addStyledHeader(ws,['NO.','班別','姓名','工號','職別','返校日','預計返廠']);
 
  const addSection=(title,list,away)=>{
+   if(!list.length)return;
    let r=ws.addRow([title]);
    ws.mergeCells(r.number,1,r.number,7);
    styleRow(r,{});
@@ -10387,15 +10180,8 @@ function buildExcelStudentSheet(workbook,data){
    r.getCell(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFDCEAFF'}};
    r.getCell(1).alignment={vertical:'middle',horizontal:'left'};
 
-   if(!list.length){
-     let empty=ws.addRow(['目前沒有資料']);
-     ws.mergeCells(empty.number,1,empty.number,7);
-     styleRow(empty,{});
-     empty.getCell(1).alignment={vertical:'middle',horizontal:'center'};
-     return;
-   }
-
    list.forEach((p,i)=>{
+     written.push(p);
      let row=ws.addRow([
        i+1,effectiveShift(p,data.asOf)||'',p.name||'',p.employee_no||'',p.job_title||'建教生',
        away?(p.temporary_start_date||''):'',
@@ -10405,8 +10191,8 @@ function buildExcelStudentSheet(workbook,data){
    });
  };
 
- addSection(`第一區｜目前在廠　${inPlant.length} 人`,inPlant,false);
- addSection(`第二區｜返校中　${schoolAway.length} 人`,schoolAway,true);
+ addSection(`目前在廠　${inPlant.length} 人`,inPlant,false);
+ addSection(`返校中　${schoolAway.length} 人`,schoolAway,true);
  return ws;
 }
 
@@ -10424,7 +10210,7 @@ function buildExcelCountSheet(workbook,data){
   ['Z',data.mainTo.filter(p=>personType(p)==='Z').length],
   ['W',data.mainTo.filter(p=>personType(p)==='W').length],
   ['建教生',data.mainTo.filter(p=>personType(p)==='建教生').length],
-  ['海外事業部',data.overseas.length]
+  ['海外事業部',data.activeTo.filter(isOverseas).length]
  ].forEach(x=>{let row=ws.addRow(x);styleRow(row,{})});
 
  ws.addRow([]);
@@ -10459,7 +10245,7 @@ function buildExcelDiffSheet(workbook,data){
  addStyledTitle(ws,`${data.rangeText} 人員增減`,6);
  ws.addRow([]);
 
- let fr=mainRows(data.fromRows),tr=data.mainTo;
+ let fr=data.fromRows,tr=data.mainTo;
  addStyledHeader(ws,['分類','前月人數','本月人數','淨增減','新增人員','減少人員']);
  [exportDiffRow('在職總人數',fr,tr),
   ...['台籍','Z','W','建教生'].map(t=>exportDiffRow(t,fr.filter(p=>personType(p)===t),tr.filter(p=>personType(p)===t)))
@@ -10511,23 +10297,124 @@ async function resolveExportMonth(){
  }
 }
 
+function rosterIssue(data,actual){
+ const expected=data.toRows.filter(p=>isActiveAsOf(p,data.asOf));
+ const key=p=>normalizeNo(p.employee_no);
+ const listed=[...data.foreign,...data.studentAll,...data.local,...data.overseas];
+ const issues=[];
+ function index(rows,label){
+   const ids=new Set(),dup=new Set();let blank=0;
+   for(const p of rows){
+     const id=key(p);
+     if(!id){blank++;continue}
+     if(ids.has(id))dup.add(id);
+     ids.add(id);
+   }
+   if(blank)issues.push(label+'缺少工號 '+blank+' 筆');
+   if(dup.size)issues.push(label+'重複工號 '+[...dup].slice(0,10).join('、'));
+   return ids;
+ }
+ const source=index(expected,'原始名單');
+ const ids=index(actual||listed,'匯出名冊');
+ const missing=[...source].filter(id=>!ids.has(id)),extra=[...ids].filter(id=>!source.has(id));
+ if(missing.length)issues.push('漏列 '+missing.slice(0,10).join('、'));
+ if(extra.length)issues.push('多列 '+extra.slice(0,10).join('、'));
+ if((actual||listed).length!==expected.length)issues.push('應列 '+expected.length+' 人，實列 '+(actual||listed).length+' 人');
+ const main=listed.filter(p=>!isOverseas(p)&&!isSchoolAway(p,data.asOf));
+ if(main.length!==data.mainTo.length)issues.push('在職總數 '+data.mainTo.length+' 人，名冊對應 '+main.length+' 人');
+ return issues.length?'月報核對未通過，已暫停匯出。\n'+issues.join('\n'):'';
+}
+function paginateMonthReport(wrap){
+ // 以 A4 實際高度試排，預留頁碼位置。拆開的組別重複表頭與主管。
+ for(const original of [...wrap.querySelectorAll('.pdf-roster-4,.pdf-roster-page')]){
+   const table=original.querySelector('tbody'),ledger=original.querySelector('.pdf-change-ledger-v76');
+   if(!table&&!ledger)continue;
+   const entries=[];
+   if(table){
+     let header,supervisor;
+     for(const row of [...table.rows]){
+       if(row.cells.length===1){header=row;supervisor=null;continue}
+       const cell=row.querySelector('.supervisor-cell');
+       if(cell){supervisor=cell;cell.remove()}
+       entries.push({header,supervisor,row});
+     }
+     table.replaceChildren();
+   }else{
+     for(const group of ledger.querySelectorAll('.pdf-change-date-group')){
+       const rows=group.querySelector('.pdf-change-group-rows');
+       for(const row of [...rows.children])entries.push({header:group,row});
+       rows.replaceChildren();group.remove();
+     }
+   }
+   if(!entries.length){original.remove();continue}
+   const template=original.cloneNode(true);
+   let page=original;
+   for(let start=0;start<entries.length;){
+     if(start){const next=template.cloneNode(true);page.after(next);page=next}
+     const body=page.querySelector('tbody'),log=page.querySelector('.pdf-change-ledger-v76');
+     const footer=page.querySelector('.pdf-foot');
+     function render(n){
+       if(body)body.replaceChildren();
+       else log.querySelectorAll('.pdf-change-date-group').forEach(g=>g.remove());
+       let last=null,cell,container;
+       for(let i=start;i<start+n;i++){
+         const item=entries[i],row=item.row.cloneNode(true);
+         if(item.header!==last){
+           last=item.header;
+           const head=last.cloneNode(true);
+           if(body){
+             if(i===start&&i>0&&entries[i-1].header===last)head.cells[0].append('（續）');
+             body.append(head);container=body;
+             cell=item.supervisor?.cloneNode(true);
+             if(cell){cell.rowSpan=1;row.append(cell)}
+           }else{log.append(head);container=head.querySelector('.pdf-change-group-rows')}
+         }else if(cell)cell.rowSpan++;
+         container.append(row);
+       }
+       const limit=page.getBoundingClientRect().bottom-32;
+       return Math.max(footer.getBoundingClientRect().bottom,(body||log).getBoundingClientRect().bottom)<=limit;
+     }
+     let low=0,high=Math.min(entries.length-start,body?45:15);
+     while(low<high){
+       const mid=Math.ceil((low+high)/2);
+       if(render(mid))low=mid;else high=mid-1;
+     }
+     if(!low||!render(low))throw Error('單筆內容超出 A4 可列印範圍，請檢查 '+(entries[start].row.querySelector('.employee-no')?.textContent||'異動紀錄'));
+     start+=low;
+   }
+ }
+ const logs=[...wrap.querySelectorAll('.pdf-change-ledger-v76')];
+ logs.forEach((log,i)=>{
+   const label=log.closest('.pdf-page').querySelector('.pdf-section-band small');
+   label.textContent=label.textContent.split('・')[0]+(logs.length>1?'・第 '+(i+1)+' / '+logs.length+' 頁':'');
+ });
+}
+
 async function exportMonthExcelStyled(){
  if(!window.ExcelJS||!window.saveAs)return alert('Excel 匯出元件尚未載入完成，請稍後再試。');
  let tm=await resolveExportMonth();if(!tm)return;
  let fm=$('compareFrom').value||previousMonth(tm);
  let data=collectMonthExportData(tm,fm);
+ const issue=rosterIssue(data);if(issue)return alert(issue);
  if(!data.toRows.length)return alert('這個月份沒有保存人員紀錄');
  let workbook=new ExcelJS.Workbook();
  workbook.creator='ChatGPT';
  workbook.created=new Date();
  workbook.properties.defaultRowHeight=20;
- buildExcelForeignSheet(workbook,data);
- buildExcelStudentSheet(workbook,data);
- buildExcelTaiwanSheet(workbook,data);
+ const written=[];
+ if(data.foreign.length)buildExcelForeignSheet(workbook,data,written);
+ if(data.studentAll.length)buildExcelStudentSheet(workbook,data,written);
+ if(data.local.length||data.overseas.length)buildExcelTaiwanSheet(workbook,data,written);
+ const outputIssue=rosterIssue(data,written);if(outputIssue)return alert(outputIssue);
  buildExcelCountSheet(workbook,data);
  buildExcelDiffSheet(workbook,data);
  buildExcelChangeLogSheet(workbook,data);
  workbook.eachSheet(ws=>{
+   ws.pageSetup={...ws.pageSetup,paperSize:9,orientation:ws.columns.length>6?'landscape':'portrait',
+     fitToPage:true,fitToWidth:1,fitToHeight:0,printArea:'A1:'+String.fromCharCode(64+ws.columns.length)+ws.rowCount};
+   if(ws.name==='建教生')ws.pageSetup.printTitlesRow='5:5';
+   if(['人員變動紀錄','人員增減'].includes(ws.name))ws.pageSetup.printTitlesRow='3:3';
+   if(['外籍員工','台籍員工'].includes(ws.name))ws.pageSetup.printTitlesRow='4:4';
    ws.eachRow((row)=>{
      row.eachCell((cell)=>{
        if(!cell.font)cell.font={name:'Microsoft JhengHei',size:11,color:{argb:'FF1E293B'}};
@@ -10539,21 +10426,6 @@ async function exportMonthExcelStyled(){
  let buffer=await workbook.xlsx.writeBuffer();
  saveAs(new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`${tm}_人員紀錄.xlsx`);
 }
-function pdfBarRows(items,color){
- let max=Math.max(...items.map(x=>x[1]),1);
- return `<div class="pdf-meter-list">${items.map(x=>{
-   let pct=(x[1]/max)*100;
-   return `<div class="pdf-meter-item">
-    <div class="pdf-meter-head">
-     <span class="pdf-meter-label">${esc(x[0])}</span>
-     <span class="pdf-meter-value">${x[1]} <small>人</small></span>
-    </div>
-    <div class="pdf-meter-track">
-     <div class="pdf-meter-fill" style="width:${pct}%;background:${color}"></div>
-    </div>
-   </div>`;
- }).join('')}</div>`;
-}
 function pdfReportHeader(title){
  return `<div class="pdf-header">
    <div class="pdf-title">${esc(title)}</div>
@@ -10561,194 +10433,23 @@ function pdfReportHeader(title){
  </div>`;
 }
 function pdfFooter(){return `<div class="pdf-foot">系統匯出時間：${new Date().toLocaleString('zh-TW')}</div>`}
-function splitArray(arr,size){let out=[];for(let i=0;i<arr.length;i+=size)out.push(arr.slice(i,i+size));return out}
-
 function foreignGroupData(data){
+ // 組別和續頁沿用同一份名冊的序號，不計標題及空白列。
+ let count=0;
  let primary=['捲板','清根','研磨','手焊','電焊'];
- let extra=[...new Set(data.foreign.map(personGroup).filter(g=>!primary.includes(g)))].sort((a,b)=>a.localeCompare(b,'zh-Hant'));
+ const supervisorsNow=activeRows(data.toRows,data.asOf).filter(p=>personType(p)==='台籍'&&!isOverseas(p)&&p.level==='主管');
+ const groupOf=p=>isOverseas(p)?'海外事業部':personGroup(p);
+ let extra=[...new Set(data.foreign.map(groupOf).filter(g=>!primary.includes(g)))].sort((a,b)=>a.localeCompare(b,'zh-Hant'));
  return [...primary,...extra].map(g=>{
-   let people=data.foreign.filter(p=>personGroup(p)===g).sort((a,b)=>
+   let people=data.foreign.filter(p=>groupOf(p)===g).sort((a,b)=>
      String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||a.employee_no.localeCompare(b.employee_no)
    );
-   let supervisors=activeRows(data.toRows).filter(p=>
-     personType(p)==='台籍'&&!isOverseas(p)&&p.level==='主管'&&supervisorGroupsOf(p).includes(g)
-   ).map(p=>p.name);
-   return{group:g,people,supervisor:[...new Set(supervisors)].join('、')};
+   let supervisors=supervisorsNow.filter(p=>supervisorGroupsOf(p).includes(g)).map(p=>p.name);
+   let offset=count;
+   count+=people.length;
+   return{group:g,people,offset,supervisor:[...new Set(supervisors)].join('、')};
  }).filter(x=>x.people.length);
 }
-function buildForeignPdfPages(data){
- let pages=[],segments=[];
- foreignGroupData(data).forEach(g=>{
-   splitArray(g.people,22).forEach((part,idx)=>segments.push({group:g.group,people:part,supervisor:g.supervisor,offset:idx*22,continued:idx>0}));
- });
- if(!segments.length){
-   pages.push(`<div class="pdf-page pdf-roster-page">${pdfReportHeader(`${monthLabel(data.tm)} 外籍員工`)}<div class="empty">本月份沒有外籍員工</div>${pdfFooter()}</div>`);
-   return pages;
- }
- let current=[],used=0;
- segments.forEach(seg=>{
-   let cost=seg.people.length+4;
-   if(current.length&&used+cost>31){pages.push(current);current=[];used=0}
-   current.push(seg);used+=cost;
- });
- if(current.length)pages.push(current);
- return pages.map((pageSegs,pageIndex)=>{
-   let body=pageSegs.map(seg=>{
-     let sup=seg.supervisor||'';
-     let rows=seg.people.map((p,i)=>`<tr>
-       <td class="center">${seg.offset+i+1}</td>
-       <td class="center">${esc(effectiveShift(p,data?.asOf||todayISO())||'')}</td>
-       <td>${esc(p.job_title||'')}</td>
-       <td class="center">${esc(p.name)}</td>
-       <td class="center">${esc(p.employee_no)}</td>
-       ${i===0?`<td class="supervisor-cell" rowspan="${seg.people.length}">${esc(sup)}</td>`:''}
-     </tr>`).join('');
-     return `<div class="pdf-section-band"><span>${esc(seg.group)}${seg.continued?'（續）':''}</span><small>${seg.people.length} 人</small></div>
-       <table class="pdf-table foreign-table"><thead><tr><th>NO.</th><th>班別</th><th>職別</th><th>姓名</th><th>工號</th><th>台籍主管</th></tr></thead><tbody>${rows}</tbody></table>`;
-   }).join('');
-   return `<div class="pdf-page pdf-roster-page">
-    ${pdfReportHeader(`${monthLabel(data.tm)} 外籍員工`)}
-    ${body}${pdfFooter()}</div>`;
- });
-}
-
-function windSorted(data){
- const order=['廠長','副廠長','廠務','清根','電焊','手焊','焊接協調','文管'];
- const idx=v=>{let i=order.indexOf(v);return i<0?999:i};
- return [...data.local].sort((a,b)=>{
-   let da=exportWindDept(a),db=exportWindDept(b);
-   return idx(da)-idx(db)||da.localeCompare(db,'zh-Hant')||String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||a.employee_no.localeCompare(b.employee_no);
- });
-}
-function overseasSorted(data){
- const order=['總經理','副廠長','財務','行政'];
- const idx=v=>{let i=order.indexOf(v);return i<0?999:i};
- return [...data.overseas].sort((a,b)=>{
-   let da=exportOverseasDept(a),db=exportOverseasDept(b);
-   return idx(da)-idx(db)||da.localeCompare(db,'zh-Hant')||String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||a.employee_no.localeCompare(b.employee_no);
- });
-}
-function buildTaiwanPdfPages(data){
- let pages=[];
- function sectionPages(title,people,deptFn){
-   let chunks=splitArray(people,32);
-   if(!chunks.length)chunks=[[]];
-   chunks.forEach((part,idx)=>{
-     let offset=idx*32;
-     let rows=part.length?part.map((p,i)=>`<tr>
-       <td class="center">${offset+i+1}</td>
-       <td class="dept-cell">${esc(deptFn(p))}</td>
-       <td>${esc(p.name)}</td>
-       <td class="center">${esc(effectiveShift(p,data?.asOf||todayISO())||'')}</td>
-     </tr>`).join(''):`<tr><td colspan="4" class="center">目前沒有資料</td></tr>`;
-     pages.push(`<div class="pdf-page pdf-roster-page">
-       ${pdfReportHeader(`${monthLabel(data.tm)} 台籍員工`)}
-       <div class="pdf-section-band"><span>${esc(title)}</span><small>${people.length} 人</small></div>
-       <table class="pdf-table taiwan-table"><thead><tr><th>NO.</th><th>部門</th><th>員工</th><th>班別</th></tr></thead><tbody>${rows}</tbody></table>
-       ${pdfFooter()}</div>`);
-   });
- }
- sectionPages('第一區｜風力事業部',windSorted(data),exportWindDept);
- sectionPages('第二區｜海外事業部',overseasSorted(data),exportOverseasDept);
- return pages;
-}
-
-function buildMonthCountPdfPage(data){
- let basic=[
-   ['目前在廠',data.onsiteTo.length],
-   ['在職總人數',data.mainTo.length],
-   ['台籍',data.mainTo.filter(p=>personType(p)==='台籍').length],
-   ['Z',data.mainTo.filter(p=>personType(p)==='Z').length],
-   ['W',data.mainTo.filter(p=>personType(p)==='W').length],
-   ['建教生',data.mainTo.filter(p=>personType(p)==='建教生').length],
-   ['海外事業部',data.overseas.length]
- ];
- let supportDetail=data.supportDetails
-   .filter(x=>x.people.length)
-   .map(x=>`${x.location}：${x.people.map(p=>p.employee_no).join('、')}`)
-   .join('　')||'—';
- let homeleaveDetail=data.homeleaveDetails.length
-   ? data.homeleaveDetails.map(p=>{
-       let back=shortChangeDate(p.expected_return_date||'');
-       return `${p.employee_no} ${p.name||''}${back?`（預計 ${back} 返廠）`:''}`;
-     }).join('　')
-   : '—';
- let dynamics=[
-   ['支援',data.tempCounts.support,supportDetail],
-   ['返鄉',data.tempCounts.homeleave,homeleaveDetail],
-   ['返校',data.tempCounts.school,'不列入在職總人數']
- ];
- let mini2=(title,rows)=>`<div class="pdf-detail-box"><h3>${esc(title)}</h3><table class="pdf-mini-table"><thead><tr><th>項目</th><th>人數</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x[0])}</td><td>${x[1]} 人</td></tr>`).join('')}</tbody></table></div>`;
- let mini3=(title,rows)=>`<div class="pdf-detail-box"><h3>${esc(title)}</h3><table class="pdf-mini-table pdf-dynamic-table"><thead><tr><th>項目</th><th>人數</th><th>明細</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x[0])}</td><td>${x[1]} 人</td><td>${esc(x[2]||'')}</td></tr>`).join('')}</tbody></table></div>`;
- return `<div class="pdf-page pdf-roster-page">
-   ${pdfReportHeader(`${monthLabel(data.tm)} 月份人數`)}
-   <div class="pdf-detail-grid">
-    ${mini2('人力概況',basic)}
-    ${mini3('人員動態',dynamics)}
-   </div>
-   <div class="pdf-detail-grid" style="margin-top:14px">
-    ${mini2('目前在廠班別',data.shiftCounts)}
-    ${mini2('目前在廠組別',data.groupCounts)}
-   </div>
-   ${pdfFooter()}</div>`;
-}
-
-function diffCompactItem(r){
- let net=r[3],cls=net>0?'pos':net<0?'neg':'zero';
- return `<div class="pdf-diff-item">
-   <div class="pdf-diff-summary">
-    <div class="label">${esc(r[0])}</div>
-    <div class="num">前月 ${r[1]}</div>
-    <div class="num">本月 ${r[2]}</div>
-    <div class="num pdf-diff-net ${cls}">${net>0?'+'+net:net}</div>
-   </div>
-   <div class="pdf-diff-detail">
-    <div><b>新增／轉入</b><br>${esc(r[4]||'無')}</div>
-    <div><b>減少／轉出</b><br>${esc(r[5]||'無')}</div>
-   </div>
-  </div>`;
-}
-function buildDiffPdfPages(data){
- if(!data.fromRows.length){
-   return [`<div class="pdf-page pdf-roster-page">
-    ${pdfReportHeader(`${monthLabel(data.fm)} → ${monthLabel(data.tm)} 人員增減`)}
-    <div class="pdf-section-band"><span>人員增減</span></div>
-    <div class="pdf-note">尚未保存 ${esc(monthLabel(data.fm))} 月份紀錄，因此無法計算完整增減。</div>
-    ${pdfFooter()}</div>`];
- }
- let fr=mainRows(data.fromRows),tr=data.mainTo;
- let typeRows=[
-   exportDiffRow('在職總人數',fr,tr),
-   ...['台籍','Z','W','建教生'].map(t=>exportDiffRow(t,fr.filter(p=>personType(p)===t),tr.filter(p=>personType(p)===t)))
- ];
- let groups=[...new Set([...fr.map(personGroup),...tr.map(personGroup)])].filter(Boolean);
- let groupOrder=new Map(GROUPS.map((g,i)=>[g,i]));
- groups.sort((a,b)=>(groupOrder.get(a)??999)-(groupOrder.get(b)??999)||a.localeCompare(b,'zh-Hant'));
- let groupRows=groups.map(g=>exportDiffRow(g,fr.filter(p=>personGroup(p)===g),tr.filter(p=>personGroup(p)===g)));
-
- let pages=[];
- pages.push(`<div class="pdf-page pdf-roster-page">
-   ${pdfReportHeader(`${monthLabel(data.fm)} → ${monthLabel(data.tm)} 人員增減`)}
-   <div class="pdf-section-band"><span>分類增減</span></div>
-   <div class="pdf-diff-compact">${typeRows.map(diffCompactItem).join('')}</div>
-   ${pdfFooter()}</div>`);
-
- splitArray(groupRows,8).forEach(part=>pages.push(`<div class="pdf-page pdf-roster-page">
-   ${pdfReportHeader(`${monthLabel(data.fm)} → ${monthLabel(data.tm)} 人員增減`)}
-   <div class="pdf-section-band"><span>組別增減</span></div>
-   <div class="pdf-diff-compact">${part.map(diffCompactItem).join('')}</div>
-   ${pdfFooter()}</div>`));
- return pages;
-}
-function buildExcelReferencePdfPages(data){
- return [
-   ...buildForeignPdfPages(data),
-   ...buildTaiwanPdfPages(data),
-   buildMonthCountPdfPage(data),
-   ...buildDiffPdfPages(data)
- ];
-}
-
 function reportWindDept(p){
  let j=String(p.job_title||'').replace(/\s+/g,''),g=personGroup(p);
  if(j.includes('副廠長'))return'副廠長';
@@ -10772,38 +10473,14 @@ function reportOverseasDept(p){
  return String(p.job_title||'').trim()||'未設定';
 }
 function foreignRosterBlocks(data){
- let order=['捲板','清根','研磨','手焊','電焊'];
- return order.map(g=>{
-   let people=data.foreign.filter(p=>personGroup(p)===g).sort((a,b)=>String(a.job_title||'').localeCompare(String(b.job_title||''),'zh-Hant')||a.employee_no.localeCompare(b.employee_no));
-   if(!people.length)return null;
-   let supervisors=activeRows(data.toRows).filter(p=>personType(p)==='台籍'&&!isOverseas(p)&&p.level==='主管'&&supervisorGroupsOf(p).includes(g)).map(p=>p.name);
-   return{title:g,people,supervisor:[...new Set(supervisors)].join('、')};
- }).filter(Boolean);
-}
-function splitForeignBlocksForTwoPages(blocks){
- let first=[],second=[],target=45,count=0;
- blocks.forEach(block=>{
-   // V111：跨頁前先記住整個組別總人數；分頁只切名單，不切統計人數。
-   let totalCount=Number(block.totalCount||block.people.length||0);
-   let base={...block,totalCount};
-   if(count>=target){second.push(base);return}
-   let room=target-count;
-   if(block.people.length<=room){first.push(base);count+=block.people.length}
-   else{
-     let a=block.people.slice(0,room),b=block.people.slice(room);
-     if(a.length)first.push({...base,people:a});
-     if(b.length)second.push({...base,title:block.title+'（續）',people:b});
-     count=target;
-   }
- });
- return[first,second];
+ return foreignGroupData(data).map(block=>({...block,title:block.group}));
 }
 function foreignTableRows(block,asOf=todayISO()){
  let rowspan=block.people.length;
  let totalCount=Number(block.totalCount||block.people.length||0);
  return `<tr class="foreign-group-row"><td colspan="6">${esc(block.title)}　共 ${totalCount} 人</td></tr>`+
  block.people.map((p,i)=>`<tr>
-  <td class="center">${i+1}</td><td class="center">${esc(effectiveShift(p,asOf)||'-')}</td><td>${esc(p.job_title||'-')}</td>
+  <td class="center">${block.offset+i+1}</td><td class="center">${esc(effectiveShift(p,asOf)||'-')}</td><td>${esc(p.job_title||'-')}</td>
   <td class="person-name">${esc(p.name)}</td><td class="employee-no">${esc(p.employee_no)}</td>
   ${i===0?`<td class="supervisor-cell" rowspan="${rowspan}">${esc(block.supervisor||'—')}</td>`:''}
  </tr>`).join('');
@@ -10816,8 +10493,8 @@ function buildForeignRosterPage(data,blocks){
  </div>${pdfFooter()}</div>`;
 }
 function buildForeignRosterPages(data){
- let [p2,p3]=splitForeignBlocksForTwoPages(foreignRosterBlocks(data));
- return[buildForeignRosterPage(data,p2),buildForeignRosterPage(data,p3)];
+ const blocks=foreignRosterBlocks(data);
+ return blocks.length?[buildForeignRosterPage(data,blocks)]:[];
 }
 
 function buildStudentRosterPage(data){
@@ -10856,10 +10533,10 @@ function buildStudentRosterPage(data){
      <tr><th>NO.</th><th>班別</th><th>姓名</th><th>工號</th><th>職別</th><th>返校日</th><th>預計返廠</th></tr>
     </thead>
     <tbody>
-     <tr class="section-row"><td colspan="7">第一區｜目前在廠　${inPlant.length} 人</td></tr>
-     ${studentRows(inPlant,false)}
-     <tr class="section-row"><td colspan="7">第二區｜返校中　${schoolAway.length} 人</td></tr>
-     ${studentRows(schoolAway,true)}
+     ${inPlant.length?`<tr class="section-row"><td colspan="7">目前在廠　${inPlant.length} 人</td></tr>
+     ${studentRows(inPlant,false)}`:''}
+     ${schoolAway.length?`<tr class="section-row"><td colspan="7">返校中　${schoolAway.length} 人</td></tr>
+     ${studentRows(schoolAway,true)}`:''}
     </tbody>
    </table>
   </div>
@@ -10867,7 +10544,7 @@ function buildStudentRosterPage(data){
  </div>`;
 }
 
-function buildTaiwanRosterOnePage(data){
+function taiwanRosterLists(data){
  const windOrder=['廠長','副廠長','廠務','捲板','清根','電焊','手焊','焊接協調','文管'];
  const overseasOrder=['總經理','副廠長','財務','行政'];
  const idx=(arr,v)=>{let i=arr.indexOf(v);return i<0?999:i};
@@ -10887,6 +10564,10 @@ function buildTaiwanRosterOnePage(data){
     a.employee_no.localeCompare(b.employee_no);
  });
 
+ return {wind,overseas};
+}
+function buildTaiwanRosterOnePage(data){
+ const {wind,overseas}=taiwanRosterLists(data);
  let no=0;
  let windRows=wind.map(p=>`<tr>
    <td class="center">${++no}</td>
@@ -10918,10 +10599,8 @@ function buildTaiwanRosterOnePage(data){
       <tr><th>NO.</th><th>部門</th><th>員工</th><th>工號</th><th>班別</th></tr>
      </thead>
      <tbody>
-      <tr class="section-row"><td colspan="5">第一區｜風力事業部</td></tr>
-      ${windRows||'<tr><td colspan="5" class="center">目前沒有資料</td></tr>'}
-      <tr class="section-row"><td colspan="5">第二區｜海外事業部</td></tr>
-      ${overseasRows||'<tr><td colspan="5" class="center">目前沒有資料</td></tr>'}
+      ${windRows?'<tr class="section-row"><td colspan="5">風力事業部</td></tr>'+windRows:''}
+      ${overseasRows?'<tr class="section-row"><td colspan="5">海外事業部</td></tr>'+overseasRows:''}
      </tbody>
     </table>
    </div>
@@ -11010,8 +10689,8 @@ function buildFourPageReport(data){
    buildSummaryPdfPage(data),
    ...buildChangeLogPdfPages(data),
    ...buildForeignRosterPages(data),
-   buildStudentRosterPage(data),
-   buildTaiwanRosterOnePage(data)
+   ...(data.studentAll.length?[buildStudentRosterPage(data)]:[]),
+   ...(data.local.length||data.overseas.length?[buildTaiwanRosterOnePage(data)]:[])
  ];
 }
 
@@ -11193,6 +10872,7 @@ async function exportMonthPdfReport(){
  let tm=await resolveExportMonth();if(!tm)return;
  let fm=$('compareFrom').value||previousMonth(tm);
  let data=collectMonthExportData(tm,fm);
+ const issue=rosterIssue(data);if(issue)return alert(issue);
  if(!data.toRows.length)return alert('這個月份沒有保存人員紀錄');
 
  let wrap=document.createElement('div');
@@ -11201,6 +10881,10 @@ async function exportMonthPdfReport(){
  document.body.appendChild(wrap);
 
  try{
+   if(document.fonts)await document.fonts.ready;
+   paginateMonthReport(wrap);
+   const actual=Array.from(wrap.querySelectorAll('.pdf-roster-4 tbody td.employee-no'),el=>({employee_no:el.textContent}));
+   const outputIssue=rosterIssue(data,actual);if(outputIssue)return alert(outputIssue);
    const {jsPDF}=window.jspdf;
    let pdf=new jsPDF('p','mm','a4');
    let pages=[...wrap.querySelectorAll('.pdf-page')];
@@ -11319,137 +11003,167 @@ $('exportMonthPdfBtn').onclick=async()=>{await exportMonthPdfReport()};
 // Excel 匯入
 const HEADER_MAP={employee_no:['工號','員工編號','employee_no','工号'],name:['姓名','name','員工姓名'],shift:['班別','班次','shift'],job_title:['職別','職稱','job_title'],group_name:['組別','group','group_name'],level:['職級','分類','level'],supervisor_groups:['主管負責組別','主管組別','負責組別','supervisor_groups'],nationality:['籍別','國籍','nationality'],area:['區域','area','部門區域'],hire_date:['到職日','到職日期','hire_date','報到日'],status:['狀態','status'],note:['備註','note','說明'],contract_end_date:['合約到期日','外籍合約到期日','合約期限','contract_end_date','contract_end']};
 function pick(row,keys){for(let k of keys)if(Object.prototype.hasOwnProperty.call(row,k)&&row[k]!==''&&row[k]!=null)return row[k];return''}
-function excelDate(v){if(!v)return null;if(typeof v==='number'){let d=XLSX.SSF.parse_date_code(v);if(d)return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`}let d=new Date(v);if(!isNaN(d))return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;return null}
-function normalizeShift(v){v=String(v||'').trim();if(v==='中'||v.includes('中'))return'中';if(v==='夜'||v==='晚'||v.includes('夜')||v.includes('晚'))return'夜';return'日'}
-function mapExcelRow(row){let no=normalizeNo(pick(row,HEADER_MAP.employee_no)),name=String(pick(row,HEADER_MAP.name)||'').trim(),job=String(pick(row,HEADER_MAP.job_title)||'').trim(),g=String(pick(row,HEADER_MAP.group_name)||'').trim();return{employee_no:no,name,shift:normalizeShift(pick(row,HEADER_MAP.shift)),job_title:job||null,group_name:deriveGroup(no,job,g),level:String(pick(row,HEADER_MAP.level)||'').trim()||deriveLevel(no,job),supervisor_groups:parseSupervisorGroups(pick(row,HEADER_MAP.supervisor_groups)).join(',')||null,nationality:normalizeNationality(pick(row,HEADER_MAP.nationality),no),area:inferArea(no,name,pick(row,HEADER_MAP.area)),hire_date:excelDate(pick(row,HEADER_MAP.hire_date)),status:String(pick(row,HEADER_MAP.status)||'').trim()||'在職',note:String(pick(row,HEADER_MAP.note)||'').trim()||null,updated_by:user.id,created_by:user.id,updated_at:new Date().toISOString(),_contract_end_date:excelDate(pick(row,HEADER_MAP.contract_end_date))}}
-async function parseFile(file){try{
- let buf=await file.arrayBuffer(),
-     wb=XLSX.read(buf,{type:'array',cellDates:true}),
-     ws=wb.Sheets[wb.SheetNames[0]],
-     raw=XLSX.utils.sheet_to_json(ws,{defval:''});
- let valid=raw.map(mapExcelRow).filter(x=>x.employee_no&&x.name);
- let invalid=raw.length-valid.length;
-
- // 同一個工號在 Excel 出現多次時，只保留最後一筆，避免 PostgreSQL upsert 同批更新同一列兩次。
- let dedup=new Map(),duplicateCount=0;
- valid.forEach(r=>{
-   if(dedup.has(r.employee_no)) duplicateCount++;
-   dedup.set(r.employee_no,r);
- });
- importRows=[...dedup.values()];
-
- $('uploadStatus').textContent=
-   `讀取 ${raw.length} 列，可匯入 ${importRows.length} 人`+
-   `${invalid?`，略過 ${invalid} 列（缺工號或姓名）`:''}`+
-   `${duplicateCount?`，發現 ${duplicateCount} 筆重複工號，已自動合併（以最後一筆為準）`:''}。`;
-
- $('previewWrap').classList.remove('hidden');
- $('importBtn').classList.toggle('hidden',!importRows.length);
- let cols=['employee_no','name','shift','group_name','job_title','level','supervisor_groups','nationality','area','hire_date','_contract_end_date'];
- $('previewHead').innerHTML='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
- $('previewBody').innerHTML=importRows.slice(0,10).map(r=>'<tr>'+cols.map(c=>`<td>${esc(r[c]||'-')}</td>`).join('')+'</tr>').join('')
-}catch(e){
- $('uploadStatus').textContent='Excel 讀取失敗：'+e.message;
- importRows=[];
-}}
-$('dropZone').onclick=()=>$('excelFile').click();$('excelFile').onchange=e=>e.target.files[0]&&parseFile(e.target.files[0]);['dragenter','dragover'].forEach(ev=>$('dropZone').addEventListener(ev,e=>{e.preventDefault();$('dropZone').classList.add('drag')}));['dragleave','drop'].forEach(ev=>$('dropZone').addEventListener(ev,e=>{e.preventDefault();$('dropZone').classList.remove('drag')}));$('dropZone').addEventListener('drop',e=>e.dataTransfer.files[0]&&parseFile(e.dataTransfer.files[0]));
-document.querySelectorAll('input[name="importMode"]').forEach(r=>r.addEventListener('change',()=>{
- let replacing=document.querySelector('input[name="importMode"]:checked')?.value==='replace';
+function excelDate(v){if(!v)return null;
+ const m=String(v).trim().match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/);
+ if(m){const d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));return d.getUTCMonth()===+m[2]-1&&d.getUTCDate()===+m[3]?d.toISOString().slice(0,10):null}
+ if(typeof v==='number'){let d=XLSX.SSF.parse_date_code(v);if(d)return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`}let d=new Date(v);if(!isNaN(d))return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;return null}
+function normalizeShift(v,no){
+ const raw=String(v??'').trim();
+ if(!raw)return null;
+ const k=raw.replace(/班$/,'');
+ if(['日','早','白'].includes(k))return '日';
+ if(k==='中')return '中';
+ if(['夜','晚'].includes(k))return '夜';
+ throw Error(no+' 班別無法辨識：'+raw);
+}
+function excelArea(row,name,no){
+ const area=String(pick(row,HEADER_MAP.area)).trim();
+ if(!area)return LEGACY_OVERSEAS_NAMES.includes(name)?'海外事業部':'本部';
+ if(area.includes('海外'))return '海外事業部';
+ if(/本部|風力/.test(area))return '本部';
+ throw Error(no+' 區域無法辨識：'+area);
+}
+function historyFields(p,row){
+ const no=p.employee_no,types=['返校','返鄉','支援'];
+ let temp=String(pick(row,['人員動態','暫時狀態','temporary_status'])).trim().replace(/中$/,'');
+ if(['正常','在職','-','—'].includes(temp))temp='';
+ for(const t of types){
+   const col=t==='支援'?['開始支援日','支援開始日']:[t+'日'];
+   if([t,t+'中'].includes(p.status)||pick(row,col)){
+     if(temp&&temp!==t)throw Error(no+' 暫時狀態不一致');
+     temp=t;
+     if([t,t+'中'].includes(p.status))p.status='在職';
+   }
+ }
+ if((temp&&(!types.includes(temp)||p.status!=='在職'))||!['在職','留停','離職','轉調'].includes(p.status))throw Error(no+' 請核對任用及暫時狀態');
+ if((temp==='返校'&&!no.startsWith('X'))||(temp==='返鄉'&&!/^[WZ]/.test(no)))throw Error(no+' 工號與暫時狀態不符');
+ p.temporary_status=temp||null;
+ p.support_location=String(pick(row,['支援地點','support_location'])).trim()||null;
+ for(const [k,cols] of [
+   ['temporary_start_date',['動態開始日','暫時狀態開始日','temporary_start_date','返校日','返鄉日','開始支援日','支援開始日','留停開始日']],
+   ['expected_return_date',['預計返廠日','預計返廠','預計返廠上班日','expected_return_date']]]){
+   const v=pick(row,cols);p[k]=excelDate(v);
+   if(v&&!p[k])throw Error(no+' '+cols[0]+'格式錯誤');
+ }
+ if(p.temporary_start_date&&p.expected_return_date&&p.expected_return_date<=p.temporary_start_date)throw Error(no+' 返廠日期須晚於開始日期');
+}
+function importStamp(){
+ return JSON.stringify([employees.map(x=>[x.employee_no,x.updated_at]),contracts.map(x=>[x.employee_no,x.updated_at,x.contract_end_date])]);
+}
+function mapExcelRow(row){let no=normalizeNo(pick(row,HEADER_MAP.employee_no)),name=String(pick(row,HEADER_MAP.name)||'').trim(),job=String(pick(row,HEADER_MAP.job_title)||'').trim(),g=String(pick(row,HEADER_MAP.group_name)||'').trim();return{employee_no:no,name,shift:normalizeShift(pick(row,HEADER_MAP.shift),no),job_title:job||null,group_name:deriveGroup(no,job,g),level:String(pick(row,HEADER_MAP.level)||'').trim()||deriveLevel(no,job),supervisor_groups:parseSupervisorGroups(pick(row,HEADER_MAP.supervisor_groups)).join(',')||null,nationality:normalizeNationality(pick(row,HEADER_MAP.nationality),no),area:excelArea(row,name,no),hire_date:excelDate(pick(row,HEADER_MAP.hire_date)),status:String(pick(row,HEADER_MAP.status)||'').trim()||'在職',note:String(pick(row,HEADER_MAP.note)||'').trim()||null,updated_by:user.id,created_by:user.id,updated_at:new Date().toISOString(),_contract_end_date:excelDate(pick(row,HEADER_MAP.contract_end_date))}}
+let importDraft=null,parseTicket=0;
+function importSet(raw,history=false){
+ const unique=new Map(),conflicts=new Set(),byNo=new Map(employees.map(p=>[normalizeNo(p.employee_no),p]));
+ const invalid=[],fields=Object.keys(HEADER_MAP);
+ const ends=history?null:new Map(contracts.map(c=>[normalizeNo(c.employee_no),c.contract_end_date]));
+ for(const [i,row] of raw.entries()){
+   const p=mapExcelRow(row),no=p.employee_no;
+   if(!no||!p.name){invalid.push(row.__rowNum__+1||i+2);continue}
+   delete p.updated_by;delete p.updated_at;delete p.created_by;
+   const before=!history&&byNo.get(no);
+   if(history){p._historyArea=p.area;historyFields(p,row)}
+   if(!history&&!before&&!p.shift)throw Error(no+' 請填寫班別');
+   for(const key of ['hire_date','contract_end_date']){
+     const value=pick(row,HEADER_MAP[key]);
+     if(value&&!p[key==='hire_date'?key:'_contract_end_date'])throw Error(no+' 日期格式錯誤');
+   }
+   if(before)for(const key of fields){
+     if(key!=='contract_end_date'&&!String(pick(row,HEADER_MAP[key])).trim())p[key]=before[key]??null;
+   }
+   if(!history){
+     if(p.area==='本部'&&isOverseas(p)&&(!before||before.name!==p.name||before.area!==p.area))throw Error(no+' 姓名與舊版海外名單衝突，請先核對區域');
+     if(!['在職','留停','離職'].includes(p.status)&&p.status!==before?.status)throw Error(no+' 任用狀態無法辨識，請核對狀態欄');
+     if(before&&before.status!==p.status&&[before.status,p.status].includes('離職'))throw Error(no+' 請在人員操作辦理離職或恢復在職，以保留正確日期');
+   }
+   const end=p._contract_end_date||ends?.get(no);
+   if(p.hire_date&&end&&end<p.hire_date&&(!before||before.hire_date!==p.hire_date||p._contract_end_date))throw Error(no+' 合約到期日早於到職日');
+   if(before&&p.hire_date!==(before.hire_date??null)&&p.employee_no.startsWith('Z'))throw Error(no+' 到職日不同，請先在人員操作核對特休週期');
+   if(unique.has(no)&&JSON.stringify(unique.get(no))!==JSON.stringify(p))conflicts.add(no);
+   unique.set(no,p);
+ }
+ if(conflicts.size)throw Error('同工號資料不同，請核對原檔後重試：'+[...conflicts].join('、'));
+ if(!unique.size)throw Error('未找到完整工號及姓名');
+ return {stamp:history?null:importStamp(),rows:[...unique.values()],invalid,duplicates:raw.length-invalid.length-unique.size};
+}
+function importPlan(draft,replace){
+ if(draft.stamp!==importStamp())throw Error('預覽後資料已變動，請重新選擇 Excel 核對');
+ const existing=new Map(employees.map(p=>[normalizeNo(p.employee_no),p])),ends=new Map(contracts.map(c=>[normalizeNo(c.employee_no),c]));
+ const write=[],details=[];let added=0,modified=0;
+ for(const p of draft.rows){
+   const no=p.employee_no,old=existing.get(no),c=ends.get(no);
+   existing.delete(no);
+   const diff=old?Object.keys(p).filter(k=>k[0]!=='_'&&(old[k]??'')!==(p[k]??'')):[];
+   const end=/^[ZW]/.test(no)?p._contract_end_date:null;
+   if(end&&end!==c?.contract_end_date)diff.push('contract_end_date');
+   if(old&&!diff.length)continue;
+   if(old)modified++;else added++;
+   const changes=diff.map(k=>HEADER_MAP[k][0]+'：'+((k==='contract_end_date'?c?.contract_end_date:old[k])||'—')+' → '+((k==='contract_end_date'?end:p[k])||'—'));
+   details.push((old?'修改 ':'新增 ')+no+' '+p.name+' '+changes.join('、'));
+   write.push({...p,_new:!old,_version:old?.updated_at??null,_hasContract:!!c,_oldEnd:c?.contract_end_date??null,_contractVersion:c?.updated_at??null});
+ }
+ if(replace)for(const p of existing.values())details.push('原有保留 '+p.employee_no+' '+p.name);
+ const summary='新增 '+added+'、修改 '+modified+'、未變 '+(draft.rows.length-write.length)+' 人'+(replace?'，未列入並保留 '+existing.size+' 人':'');
+ return {write,details,summary};
+}
+function previewImport(){
+ const replacing=document.querySelector('input[name="importMode"]:checked')?.value==='replace';
  $('replaceWarning').classList.toggle('hidden',!replacing);
-}));
-$('importBtn').onclick=async()=>{
- if(!isAdmin()||!importRows.length)return;
-
- let uniqueRows=[...new Map(importRows.map(r=>[r.employee_no,r])).values()];
- let mode=document.querySelector('input[name="importMode"]:checked')?.value||'merge';
- let replacing=mode==='replace';
-
- if(replacing){
-   if(!confirm(
-     `你選擇「取代目前資料」。\n\n`+
-     `這份 Excel 共 ${uniqueRows.length} 人。\n`+
-     `Excel 裡沒有的人員會從目前名單移除，測試的人員變動紀錄也會清除。\n\n`+
-     `確定這份 Excel 是完整正式名單嗎？`
-   ))return;
- }else{
-   if(!confirm(`確定匯入 ${uniqueRows.length} 人？相同工號會更新現有資料。`))return;
- }
-
- $('importBtn').disabled=true;
- $('uploadStatus').textContent=replacing?'正在取代目前資料…':'匯入中…';
-
+ if(!importDraft)return;
+ let plan;
+ try{plan=importPlan(importDraft,replacing)}catch(e){clearImport();$('uploadStatus').textContent=e.message;return}
+ const {invalid,duplicates}=importDraft;
+ $('uploadStatus').textContent=plan.summary+(duplicates?'，已合併相同資料 '+duplicates+' 筆':'')+
+   (invalid.length?'，缺工號或姓名，請修正第 '+invalid.join('、')+' 列後重新匯入':'');
+ $('importDiff').innerHTML=plan.details.length?'<details><summary>查看異動明細</summary>'+plan.details.map(x=>'<div>'+esc(x)+'</div>').join('')+'</details>':'';
+ $('importBtn').classList.toggle('hidden',!plan.write.length||!!invalid.length);
+ return plan;
+}
+function clearImport(){
+ importRows=[];importDraft=null;$('importDiff').textContent='';
+ $('importBtn').classList.add('hidden');$('previewWrap').classList.add('hidden');
+}
+async function parseFile(file){
+ if(!file||inFlight.has('importBtn'))return;
+ const ticket=++parseTicket;clearImport();
  try{
-   // 先寫入新名單，成功後才清理測試資料。
-   for(let i=0;i<uniqueRows.length;i+=200){
-     let batch=uniqueRows.slice(i,i+200).map(({_contract_end_date,...r})=>r);
-     let {error}=await db.from('employees').upsert(batch,{onConflict:'employee_no'});
-     if(error)throw error;
-   }
-
-   if(replacing){
-     // 清掉測試異動紀錄。
-     let {error:changeError}=await db.from('personnel_changes').delete().neq('employee_no','');
-     if(changeError)throw changeError;
-
-     // 清掉舊合約，等等按照新 Excel 重建。
-     let {error:contractDeleteError}=await db.from('foreign_contracts').delete().neq('employee_no','');
-     if(contractDeleteError)throw contractDeleteError;
-
-     // 刪除新 Excel 中不存在的舊測試人員。
-     let keep=new Set(uniqueRows.map(r=>r.employee_no));
-     let removeNos=employees.map(e=>e.employee_no).filter(no=>!keep.has(no));
-     for(let i=0;i<removeNos.length;i+=100){
-       let {error}=await db.from('employees').delete().in('employee_no',removeNos.slice(i,i+100));
-       if(error)throw error;
-     }
-   }
-
-   let contractMap=new Map();
-   uniqueRows
-     .filter(r=>/^[WZ]/.test(r.employee_no)&&r._contract_end_date)
-     .forEach(r=>contractMap.set(r.employee_no,{
-       employee_no:r.employee_no,
-       contract_end_date:r._contract_end_date,
-       updated_by:user.id,
-       updated_at:new Date().toISOString()
-     }));
-   let contractRows=[...contractMap.values()];
-
-   for(let i=0;i<contractRows.length;i+=200){
-     let {error}=await db.from('foreign_contracts').upsert(contractRows.slice(i,i+200),{onConflict:'employee_no'});
-     if(error)throw error;
-   }
-
-
-   // Excel 匯入只負責同步人員資料，不再為每一列建立瑣碎的人員變動紀錄。
-   // 真正重要的異動由人員編輯時的「記錄到人員變動」勾選決定。
-
-   $('uploadStatus').textContent=replacing
-     ?`完成：已用正式 Excel 取代目前資料，共 ${uniqueRows.length} 人。`
-     :`完成：已匯入／更新 ${uniqueRows.length} 人。`;
-
-   importRows=[];
-   $('importBtn').classList.add('hidden');
-   $('previewWrap').classList.add('hidden');
-   $('excelFile').value='';
-   await loadAll();
-   if(replacing&&snapshotReady){
-     try{
-       await saveSnapshotRows(monthKey(),employees,{quiet:true});
-       $('uploadStatus').textContent+=`　已同步建立 ${monthLabel(monthKey())} 月份紀錄。`;
-     }catch(snapshotErr){
-       console.error(snapshotErr);
-       $('uploadStatus').textContent+=`　但月份紀錄建立失敗：${snapshotErr.message}`;
-     }
-   }
- }catch(e){
-   $('uploadStatus').textContent='匯入失敗：'+e.message;
- }finally{
-   $('importBtn').disabled=false;
- }
+   const buf=await file.arrayBuffer();if(ticket!==parseTicket)return;
+   const book=XLSX.read(buf,{type:'array',cellDates:true});
+   importDraft=importSet(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{defval:''}));
+   importRows=importDraft.rows;
+   const cols=Object.keys(HEADER_MAP);
+   $('previewHead').innerHTML='<tr>'+cols.map(k=>'<th>'+HEADER_MAP[k][0]+'</th>').join('')+'</tr>';
+   $('previewBody').innerHTML=importRows.slice(0,10).map(r=>'<tr>'+cols.map(k=>'<td>'+esc(r[k==='contract_end_date'?'_contract_end_date':k]||'-')+'</td>').join('')+'</tr>').join('');
+   $('previewWrap').classList.remove('hidden');previewImport();
+ }catch(e){clearImport();$('uploadStatus').textContent=e.message}
+ finally{$('excelFile').value=''}
+}
+$('dropZone').onclick=()=>$('excelFile').click();$('excelFile').onchange=e=>e.target.files[0]&&parseFile(e.target.files[0]);['dragenter','dragover'].forEach(ev=>$('dropZone').addEventListener(ev,e=>{e.preventDefault();$('dropZone').classList.add('drag')}));['dragleave','drop'].forEach(ev=>$('dropZone').addEventListener(ev,e=>{e.preventDefault();$('dropZone').classList.remove('drag')}));$('dropZone').addEventListener('drop',e=>e.dataTransfer.files[0]&&parseFile(e.dataTransfer.files[0]));
+document.querySelectorAll('input[name="importMode"]').forEach(r=>r.addEventListener('change',previewImport));
+$('importBtn').onclick=async()=>{
+ if(!isAdmin()||!importDraft||!contractsReady||!snapshotReady||!monthEnabled)return alert('請先完成月份保護設定及資料載入');
+ const plan=previewImport();
+ if(!plan?.write.length||importDraft.invalid.length)return;
+ const {write,summary}=plan;
+ if(!confirm(summary+'\n確認匯入？'))return;
+ let saved=false;
+ try{
+   const ids=new Set(write.map(r=>r.employee_no)),prior=new Map(employees.map(x=>[x.employee_no,x]));
+   const patch=monthPatch(ids,write.map(r=>({...prior.get(r.employee_no),...r})));
+   const ticket=loadTicket;
+   const {data,error}=await db.rpc('wind_import_v150',{p_rows:write,p_patch:patch});
+   if(ticket!==loadTicket)return;
+   if(error)throw error;
+   saved=true;
+   if(data?.employees?.length!==ids.size||!Array.isArray(data.contracts)||new Set(data.employees.map(x=>x.employee_no)).size!==ids.size||!data.employees.every(x=>ids.has(x.employee_no)))throw Error('請重新整理核對名單');
+   clearImport();applyMonth(patch,data.state,ids);replacePeople(ids,data.employees);
+   const renewals=new Set(data.contracts.map(x=>x.employee_no));
+   contracts=contracts.filter(x=>!renewals.has(x.employee_no)).concat(data.contracts);
+   refreshView();
+   $('uploadStatus').textContent='已完成，'+summary;
+   const addedZ=write.filter(r=>r._new&&r.employee_no.startsWith('Z')).map(r=>r.employee_no);
+   if(addedZ.length)await refreshLeaveAfterSave(addedZ);
+ }catch(e){$('uploadStatus').textContent=(saved?'匯入已完成，請重新整理，不要再次匯入。':'匯入未確認，請核對後再試。')+e.message}
 };
-
-
 // V135: keep top and bottom scroll positions in sync without fetching data.
 function setupTableTopScrollbars(){
  document.querySelectorAll('.tablewrap').forEach(wrap=>{
@@ -11474,6 +11188,52 @@ function setupTableTopScrollbars(){
  });
 }
 setupTableTopScrollbars();
+
+function monthAudit(fm,tm,fr,tr,derived){
+ if(derived||fm!==previousMonth(tm))return '';
+ const active=new Set(fr.map(p=>normalizeNo(p.employee_no))),end=new Set(tr.map(p=>normalizeNo(p.employee_no)));
+ const logs=reportMonthChanges(tm).filter(c=>c.change_date<=reportAsOfDate(tm)).sort((a,b)=>a.change_date.localeCompare(b.change_date)||a.id-b.id);
+ let plus=0,minus=0;
+ for(const c of logs){
+   const no=normalizeNo(c.employee_no);
+   if(!no)continue;
+   if(['新增','取消轉調','恢復在職','取消離職'].includes(c.change_type)||(no.startsWith('X')&&c.change_type==='返廠')){
+     if(!active.has(no)){active.add(no);plus++}
+   }else if(['轉調','離職','返校'].includes(c.change_type)&&active.delete(no))minus++;
+ }
+ const delta=[...new Set([...active,...end])].filter(no=>active.has(no)!==end.has(no));
+ if(!delta.length&&fr.length+plus-minus===tr.length)return '';
+ return '異動待核對：上月 '+fr.length+' ＋ '+plus+' － '+minus+'，本月名單 '+tr.length+' 人。'+delta.slice(0,12).join('、')+(delta.length>12?' 等 '+delta.length+' 人':'');
+}
+let personInitial='',changeInitial='';
+function personSignature(){return JSON.stringify([personDraft(),$('mActualReturn').value,$('mLogChange').checked])}
+function changeSignature(){return JSON.stringify([...$('changeEditModal').querySelectorAll('input,textarea,select')].map(el=>el.value))}
+function hasDraft(){
+ return ($('personModal').classList.contains('show')&&personSignature()!==personInitial)||
+   ($('changeEditModal').classList.contains('show')&&changeSignature()!==changeInitial);
+}
+window.addEventListener('beforeunload',e=>{if(hasDraft()){e.preventDefault();e.returnValue=''}});
+for(const id of ['personClose','personCancel','personTransferBtn','personResignBtn','personCancelResignBtn','changeEditClose','changeEditCancel']){
+ $(id)?.addEventListener('click',e=>{if(hasDraft()&&!confirm('尚有未儲存的修改，確定放棄？'))e.stopImmediatePropagation()},true);
+}
+const inFlight=new Set();
+function guardAction(fn,key,button){
+ return async function(...args){
+   if(inFlight.has(key))return;
+   inFlight.add(key);
+   if(button)button.disabled=true;
+   try{return await fn.apply(this,args)}
+   catch(e){alert('操作未確認，請先重新整理核對，避免重複送出。'+(e.message||e))}
+   finally{inFlight.delete(key);if(button)button.disabled=false;if(key==='month')lockLabel()}
+ };
+}
+for(const id of ['loginBtn','viewerLoginBtn','resumeSystemBtn','personSave','changeEditSave','resignSave','restoreSave','transferSave','transferCancelExisting','personCancelResignBtn','employeeDataDeleteBtn','deleteSelectedChanges','importBtn','saveSnapshotBtn','monthLock','exportMonthBtn','exportMonthPdfBtn']){
+ const el=$(id);
+ if(el?.onclick)el.onclick=guardAction(el.onclick,['saveSnapshotBtn','monthLock'].includes(id)?'month':['loginBtn','viewerLoginBtn','resumeSystemBtn'].includes(id)?'login':id,el);
+}
+for(const name of ['renewContractThreeYears','markContractNonrenewal','clearContractNonrenewal','deleteChangeRecord']){
+ window[name]=guardAction(window[name],name==='deleteChangeRecord'?name:'contract');
+}
 
 // V106：返廠日到期時改為人工確認，不再自動視為返廠。
 init();
